@@ -1,17 +1,24 @@
 # comfyui-msxyz
-AdvancedColorAdjustment
+LightExplosion
 
-# ComfyUI Color Adjustment Node
+# ComfyUI Light Adjustment Node
 
-This node allows you to quickly adjust the brightness, contrast, saturation, and gamma of your images within ComfyUI. It runs efficiently on the GPU using native PyTorch operations.
+This node allows you to quickly adjust lighting in images within ComfyUI. It runs efficiently on the GPU using native PyTorch operations.
 
-![Node Preview](AdvancedColorAdjustment.png)
+![Node Preview](LightExplosion.png)
 
 ## Features
-- **Brightness:** Adjust the overall lightness of the image.
-- **Contrast:** Enhance or reduce the tonal range.
-- **Saturation:** Control the intensity of colors.
-- **Gamma:** Fine-tune mid-tones for better color balance.
+- **Bloom:** Adjust the overall bloom effect of the image.
+- **Glow:** Enhance or reduce the overall tonal range.
+- **Explosion:** Controls gamma intensity (light “burst” effect).
+- **Rays:** Fine-tune mid-tones for better light balance.
 
 ## How to use
-Simply connect your image input, adjust the sliders, and get your processed result instantly.
+Simply connect your image input, adjust the sliders, and get the processed result instantly.
+
+## Installation
+Install the ComfyUI node from GitHub:
+
+1. Download the ZIP file from GitHub
+2. Extract it into: ComfyUI\custom_nodes
+3. Restart ComfyUI
