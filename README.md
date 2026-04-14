@@ -5,12 +5,11 @@ The VideoTAADLAA node combines Temporal Anti-Aliasing (TAA) and Deep Learning An
 
 ---
 
-## Preview
+### Preview
 
-<p align="center">
-  <img src="taa_dlaa_node.png" width="480">
-  <img src="adaptiveaa_node.png" width="480">
-</p>
+| TAA + DLAA Anti-Aliasing | Adaptive Anti-Aliasing |
+| :---: | :---: |
+| ![Video TAA + DLAA Node](https://raw.githubusercontent.com/MSXYZ-GenAI/comfyui-msxyz/refs/heads/main/taa_dlaa_node.png) | ![Video Adaptive AA Node](https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/adaptiveaa_node.png) |
 
 ---
 
@@ -28,43 +27,41 @@ The VideoTAADLAA node combines Temporal Anti-Aliasing (TAA) and Deep Learning An
 ## Compare
 
 <p align="center">
-  <img src="Compare1.png" width="640">
-  <img src="Compare2.png" width="640">
-  <img src="Compare3.png" width="640">
+  <strong>AdaptiveAA Comparison</strong>
+</p>
+<table align="center">
+  <tr>
+    <td align="center"><strong></strong></td>
+    <td align="center"><strong></strong></td>
+  </tr>
+  <tr>
+    <td><img src="Compare1.png" width="450"></td>
+    <td><img src="Compare2.png" width="450"></td>
+  </tr>
+</table>
+
+<br>
+
+<p align="center">
+  <strong>TAA + DLAA Comparison</strong>
+  <br>
+  <img src="Compare3.png" width="650">
 </p>
 
 ---
 
-## Parameters
+### Parameters
 
-### TAA Parameters
+**🚀 TAA & DLAA Parameters**
+* **`taa_strength`**: Controls the impact of past frames. *(Rec: 0.9 | Fast motion: 0.7 | Static: 0.95)*
+* **`taa_history_alpha`**: Determines how quickly history updates. *(Rec: 0.1 | Aggressive AA: 0.3 | Ghost-free: 0.05)*
+* **`jitter_scale`**: Amount of sub-pixel shifting for edge detection. *(Rec: 0.5 | Off: 0.0 | Maximum: 1.0)*
+* **`dlaa_strength`**: Strength of the deep learning sharpening. *(Rec: 0.7 | Pure AA: 0.0 | Aggressive: 1.0)*
 
-**taa_strength**  
-Recommended: 0.9 | Fast motion: 0.7 | Static scene: 0.95
-**taa_history_alpha**  
-Recommended: 0.1 | Aggressive AA: 0.3 | Ghost-free: 0.05
-**jitter_scale**  
-Recommended: 0.5 | Off: 0.0 | Maximum: 1.0
-
----
-
-### DLAA Parameters
-**dlaa_strength**  
-Recommended: 0.7 | Pure AA (no sharpening): 0.0 | Aggressive sharpening: 1.0
-
----
-
-### Edge AA Parameters
-**edge_threshold**  
-Recommended: 0.08 | Only hard edges: 0.2 | Almost everything: 0.02
-**blur_radius**  
-Recommended: 1 | Softer: 2–3 | Very soft: 4–5
-
----
-
-### Control
-**reset_history**  
-Normal: False | On scene change: True (for 1 frame)
+**🎨 Edge AA & Control**
+* **`edge_threshold`**: Determines which pixels are detected as edges. *(Rec: 0.08 | Hard edges: 0.2 | All: 0.02)*
+* **`blur_radius`**: The radius of the blur applied to edges. *(Rec: 1 | Softer: 2–3 | Very soft: 4–5)*
+* **`reset_history`**: Clears temporal history memory. *(Normal: False | On scene change: True)*
 
 ---
 
