@@ -1,7 +1,19 @@
-# ComfyUI Video Anti-Aliasing Pack (TAA + DLAA)
+# ComfyUI Video Anti-Aliasing Pack
+<p align="center">
+  <img src="https://img.shields.io/badge/ComfyUI--Manager-Verified-green?style=flat-square&logo=github" alt="Manager">
+  <img src="https://img.shields.io/github/v/release/MSXYZ-GenAI/comfyui-msxyz?style=flat-square&color=orange" alt="Release">
+  <img src="https://img.shields.io/badge/python-3.10+-blue?style=flat-square&logo=python" alt="Python">
+  <img src="https://img.shields.io/github/stars/MSXYZ-GenAI/comfyui-msxyz?style=flat-square&color=gold" alt="Stars">
+</p>
 
-These ComfyUI nodes provide advanced anti-aliasing solutions for videos and images.  
-The VideoTAADLAA node combines Temporal Anti-Aliasing (TAA) and Deep Learning Anti-Aliasing (DLAA) techniques to deliver sharp and smooth results, while the VideoAdaptiveAA node smooths only jagged (aliasing-prone) areas.
+Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA with a DLAA-inspired pipeline for sharp, stable results, while VideoAdaptiveAA targets specific aliasing-prone regions. The system utilizes temporal accumulation, jittered sampling, and CNN-based refinement for superior edge quality.
+
+---
+
+⚠️ Important Note
+
+This implementation is not NVIDIA’s native Deep Learning Anti-Aliasing (DLAA).
+It is a DLAA-inspired hybrid post-processing approach designed for ComfyUI workflows, focusing on visual quality rather than real-time engine constraints.
 
 ---
 
@@ -16,7 +28,7 @@ The VideoTAADLAA node combines Temporal Anti-Aliasing (TAA) and Deep Learning An
 ## Features
 
 - **Temporal Anti-Aliasing (TAA):** Stabilizes flickering in video sequences using frame history.
-- **DLAA (Deep Learning AA):** Neural-based cleanup of residual aliasing without losing texture detail.
+- **DLAA-inspired neural refinement:** Neural-based cleanup of residual aliasing without losing texture detail.
 - **Ghosting-Free Logic:** Advanced history clamping prevents trailing artifacts in fast motion.
 - **Halton Sequence Jittering:** Improves sub-pixel sampling for cleaner edges.
 - **Edge-Aware Weighting:** Preserves fine details while blending.
