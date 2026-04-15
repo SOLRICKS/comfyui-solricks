@@ -35,7 +35,9 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 
 ---
 
-## Compare
+## Comparison
+
+---
 
 <p align="center">
   <strong>AdaptiveAA Comparison</strong>
