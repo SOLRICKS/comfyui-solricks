@@ -20,18 +20,17 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 
 | TAA + DLAA Anti-Aliasing | Adaptive Anti-Aliasing |
 | :---: | :---: |
-| ![Video TAA + DLAA Node](https://raw.githubusercontent.com/MSXYZ-GenAI/comfyui-msxyz/refs/heads/main/VideoTAADLAA.png) | ![Video Adaptive AA Node](https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/VideoAdaptiveAA.png) |
+| ![Video TAA + DLAA Node](https://raw.githubusercontent.com/MSXYZ-GenAI/comfyui-msxyz/refs/heads/main/VideoTAADLAA_settings.png) | ![Video Adaptive AA Node](https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/VideoAdaptiveAA_settings.png) |
 
 ---
 
 ## Features
-
-- **Temporal Anti-Aliasing (TAA):** Stabilizes flickering in video sequences using frame history.
-- **DLAA-inspired neural refinement:** Neural-based cleanup of residual aliasing without losing texture detail.
-- **Ghosting-Free Logic:** Advanced history clamping prevents trailing artifacts in fast motion.
-- **Halton Sequence Jittering:** Improves sub-pixel sampling for cleaner edges.
-- **Edge-Aware Weighting:** Preserves fine details while blending.
-- **Adaptive Anti-Aliasing (AdaptiveAA):** Targets only aliasing-prone regions for localized smoothing.
+- **Temporal Anti-Aliasing (TAA):** Reduces flickering using frame history blending with motion-aware masking.
+- **Neural Refinement (DLAA-style):** Lightweight CNN residual enhancement inspired by DLAA-like reconstruction
+- **Ghosting Reduction Logic:** History clamping with motion-based alpha suppression to minimize trailing artifacts.
+- **Fixed Pattern Jittering:** Deterministic 4-offset sub-pixel jitter for improved sampling stability (not Halton).
+- **Edge-Aware Weighting:** Sobel edge detection for selective blurring to suppress aliasing while preserving details.
+- **Selective Edge-Based Anti-Aliasing:** Applies blur to high-gradient areas using edge threshold masks.
 
 ---
 
@@ -63,18 +62,19 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 
 ---
 
-### Parameters
+## 🚀 How to use
+> - Test the effect by increasing `dlaa_strength` to **0.8** or **1.0**.  
+> - If you use it in videos with fast motion, try increasing `motion_sensitivity` or decreasing `taa_alpha`.
 
-**TAA & DLAA Parameters**
-* **`taa_strength`**: Controls the impact of past frames. *(Rec: 0.9 | Fast motion: 0.7 | Static: 0.95)*
-* **`taa_alpha`**: Determines how quickly history updates. *(Rec: 0.1 | Aggressive AA: 0.3 | Ghost-free: 0.05)*
-* **`jitter_scale`**: Amount of sub-pixel shifting for edge detection. *(Rec: 0.5 | Off: 0.0 | Maximum: 1.0)*
-* **`dlaa_strength`**: Strength of the deep learning sharpening. *(Rec: 0.7 | Pure AA: 0.0 | Aggressive: 1.0)*
-
-**Edge AA & Control**
-* **`edge_threshold`**: Determines which pixels are detected as edges. *(Rec: 0.08 | Hard edges: 0.2 | All: 0.02)*
-* **`blur_radius`**: The radius of the blur applied to edges. *(Rec: 1 | Softer: 2–3 | Very soft: 4–5)*
-* **`reset_history`**: Clears temporal history memory. *(Normal: False | On scene change: True)*
+**Parameters**
+* **`taa_strength`**: Controls the impact of past frames. *(Default: 0.6 | Fast motion: 0.7 | Static: 0.95)*
+* **`taa_alpha`**: Determines how quickly history updates. *(Default: 0.4 | Aggressive AA: 0.3 | Ghost-free: 0.05)*
+* **`motion_sensitivity`**: For high-speed videos, try decreasing. *(Default: 0.08 | Flicker-prone: 0.0 | Ghosting Risk: 0.3)*
+* **`jitter_scale`**: Amount of sub-pixel shifting for edge detection. *(Default: 0.02 | Off: 0.0 | Maximum: 0.08)*
+* **`dlaa_strength`**: Strength of the deep learning sharpening. *(Default: 0.3 | Pure AA: 0.0 | Aggressive: 1.0)*
+* **`edge_threshold`**: Determines which pixels are detected as edges. *(Default: 0.2 | Hard edges: 0.35 | All: 0.05)*
+* **`blur_radius`**: The radius of the blur applied to edges. *(Default: 0 | Softer: 2–3 | Very soft: 4–5)*
+* **`reset_history`**: Clears temporal history memory. *(Default: False | Enable on scene change: True)*
 
 ---
 
