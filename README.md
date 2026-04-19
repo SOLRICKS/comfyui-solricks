@@ -25,12 +25,12 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 ---
 
 ## Features
-- **Temporal Anti-Aliasing (TAA):** Reduces flickering using frame history blending with motion-aware masking.
-- **Neural Refinement (DLAA-style):** Lightweight CNN residual enhancement inspired by DLAA-like reconstruction
-- **Ghosting Reduction Logic:** History clamping with motion-based alpha suppression to minimize trailing artifacts.
-- **Fixed Pattern Jittering:** Deterministic 4-offset sub-pixel jitter for improved sampling stability (not Halton).
-- **Edge-Aware Weighting:** Sobel edge detection for selective blurring to suppress aliasing while preserving details.
-- **Selective Edge-Based Anti-Aliasing:** Applies blur to high-gradient areas using edge threshold masks.
+- **Temporal Anti-Aliasing (TAA):** Blends frame history with motion information to reduce flicker and jitter.
+- **Neural-Style Enhancement:** Lightweight, DLAA-inspired residual refinement for improved reconstruction quality.
+- **Ghosting-Free Technology:** Motion-based suppression to reduce trailing artifacts in fast motion.
+- **Improved Sampling Stability:** Uses deterministic 4-offset jitter for improved sub-pixel stability.
+- **Edge-Preserving Detail:** Sobel-based edge detection helps preserve fine texture detail.
+- **Adaptive Anti-Aliasing:** Threshold-based masking smooths high-contrast regions while minimizing blur.
 
 ---
 
@@ -64,7 +64,6 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 
 ## 🚀 How to use
 > - Test the effect by increasing `dlaa_strength` to **0.8** or **1.0**.  
-> - If you use it in videos with fast motion, try increasing `motion_sensitivity` or decreasing `taa_alpha`.
 
 **Parameters**
 * **`taa_strength`**: Controls the impact of past frames. *(Default: 0.6 | Fast motion: 0.7 | Static: 0.95)*
