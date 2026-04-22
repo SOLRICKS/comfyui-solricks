@@ -17,7 +17,6 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 ---
 
 ### Preview
-
 | TAA + DLAA Anti-Aliasing | Adaptive Anti-Aliasing |
 | :---: | :---: |
 | ![Video TAA + DLAA Node](https://raw.githubusercontent.com/MSXYZ-GenAI/comfyui-msxyz/refs/heads/main/video_taadlaa.png) | ![Video Adaptive AA Node](https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/video_adaptive_aa.png) |
@@ -35,9 +34,6 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 ---
 
 ## Comparison
-
----
-
 <p align="center">
   <strong>AdaptiveAA Comparison</strong>
 </p>
@@ -56,12 +52,9 @@ Advanced anti-aliasing nodes for videos and images. VideoTAADLAA combines TAA wi
 
 <p align="center">
   <strong>TAA + DLAA Comparison</strong>
-  <br>
-  <img src="compare_3.png" width="650">
+  <video src="https://github.com/user-attachments/assets/ec5d576e-f328-430d-8051-fc65800af4e1" width="500" controls autoplay muted loop>
+  </video>
 </p>
-
-<video src="https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/compare_0.mp4?raw=true" controls="controls" style="max-width: 100%;">
-</video>
 
 ---
 
