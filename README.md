@@ -66,7 +66,7 @@ High-quality anti-aliasing nodes for video and image processing in ComfyUI workf
   </video></td>
     <td width="33%"><video src="https://github.com/user-attachments/assets/05f8cbb1-9388-44e5-9274-0ee80d6aa37b" width="100%" controls autoplay muted loop>
   </video></td>
-    <td width="33%"><video src="https://github.com/user-attachments/assets/c61ebceb-5b15-4bc3-a708-94a692a09a61" width="100%" controls autoplay muted loop>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/aa97d80c-fe8e-4172-a4e8-779c94b91900" width="100%" controls autoplay muted loop>
   </video></td>
   </tr>
 </table>
@@ -81,8 +81,8 @@ Recommended starting point:
 
 - Use **Auto** for general footage.
 - Use **Balanced** for stable video cleanup.
-- Use **Sharp** for images, hair, fur, wires, and high-detail edges.
-- Use **Cinematic** for smoother motion and softer temporal blending. 
+- Use **Detail** for images, hair, fur, wires, and high-detail edges.
+- Use **Smooth** for smoother motion and softer temporal blending. 
 
 ---
 
@@ -93,8 +93,8 @@ Built-in presets for common use cases:
 
 - **Auto** — balanced default behavior.
 - **Balanced** — stable anti-aliasing with moderate sharpening.
-- **Sharp** — stronger edge and detail reconstruction.
-- **Cinematic** — smoother temporal blending for softer motion.
+- **Detail** — stronger edge and detail reconstruction.
+- **Smooth** — smoother temporal blending for softer motion.
 
 Start with **Auto**, then adjust based on your content.
 
