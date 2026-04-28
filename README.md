@@ -19,7 +19,7 @@ High-quality anti-aliasing nodes for video and image processing in ComfyUI workf
 ## Preview
 | TAA + DLAA Anti-Aliasing | Adaptive Anti-Aliasing |
 | :---: | :---: |
-| ![Video TAA + DLAA Node](https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/video_taadlaa.png) | ![Video Adaptive AA Node](https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/video_adaptive_aa.png) |
+| <img src="https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/video_taadlaa.png" width="100%"> | <img src="https://github.com/MSXYZ-GenAI/comfyui-msxyz/blob/main/video_adaptive_aa.png" width="100%"> |
 
 ---
 
@@ -45,8 +45,8 @@ High-quality anti-aliasing nodes for video and image processing in ComfyUI workf
     <td align="center"><strong></strong></td>
   </tr>
   <tr>
-    <td><img src="compare_1.png" width="450"></td>
-    <td><img src="compare_2.png" width="450"></td>
+    <td width="33%"><img src="compare_1.png" width="100%"></td>
+    <td width="33%"><img src="compare_2.png" width="100%"></td>
   </tr>
 </table>
 
@@ -62,11 +62,11 @@ High-quality anti-aliasing nodes for video and image processing in ComfyUI workf
 	<td align="center"><strong></strong></td>
   </tr>
   <tr>
-    <td><video src="https://github.com/user-attachments/assets/4109726e-c5db-404b-9c0d-23d49b9641cf" width="500" controls autoplay muted loop>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/4109726e-c5db-404b-9c0d-23d49b9641cf" width="100%" controls autoplay muted loop>
   </video></td>
-    <td><video src="https://github.com/user-attachments/assets/05f8cbb1-9388-44e5-9274-0ee80d6aa37b" width="500" controls autoplay muted loop>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/05f8cbb1-9388-44e5-9274-0ee80d6aa37b" width="100%" controls autoplay muted loop>
   </video></td>
-    <td><video src="https://github.com/user-attachments/assets/c61ebceb-5b15-4bc3-a708-94a692a09a61" width="500" controls autoplay muted loop>
+    <td width="33%"><video src="https://github.com/user-attachments/assets/c61ebceb-5b15-4bc3-a708-94a692a09a61" width="100%" controls autoplay muted loop>
   </video></td>
   </tr>
 </table>
