@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/github/stars/MSXYZ-GenAI/comfyui-msxyz?style=flat-square&color=gold" alt="Stars">
 </p>
 
-Anti-aliasing nodes for ComfyUI image and video workflows. VideoTAADLAA combines TAA with a DLAA-inspired pipeline for sharper, more stable results, while VideoAdaptiveAA focuses on aliasing-prone regions. It uses temporal accumulation, jittered sampling, and CNN-based refinement to improve edge quality.
+Anti-aliasing nodes for ComfyUI image and video workflows. VideoTAADLAA combines temporal anti-aliasing, jittered sampling, and DLAA-inspired refinement for cleaner, more stable edges. VideoAdaptiveAA provides a lightweight edge-focused cleanup pass for aliasing-prone regions.
 
 ---
 
@@ -24,23 +24,21 @@ Anti-aliasing nodes for ComfyUI image and video workflows. VideoTAADLAA combines
 ---
 
 ### Models
+The pack includes two 1x refinement models:
 
-**DLAANet.safetensors** is the main 1x DLAA refinement model for reducing aliasing artifacts while preserving edge sharpness.
-**DLAATexture.safetensors** is a 1x detail refinement model for restoring fine texture and micro-detail after the DLAA pass.
+- **DLAANet.safetensors** — main anti-aliasing refinement model for cleaner edges.
+- **DLAATexture.safetensors** — optional texture refinement model for fine detail and micro-texture.
 
-**Note:** Both models keep the original image resolution and are not ESRGAN models.
+Both models keep the original image resolution and are not ESRGAN models.
 
 ---
 
 ## Features
-- **Temporal Anti-Aliasing (TAA):** Blends frame history to reduce flicker and sub-pixel jitter.
-- **Neural Reconstruction:** DLAA-inspired model for high-quality edge restoration.
-- **Hybrid Pipeline:** Combines temporal accumulation with neural reconstruction for stable, high-quality results.
-- **Reduced Ghosting:** Motion-aware suppression to minimize trailing artifacts in fast motion.
-- **4-Offset Jitter:** Deterministic sub-pixel jitter for sharper and more stable reconstruction.
-- **Edge-Preserving Clarity:** Sobel-based detection preserves fine textures while reducing aliasing.
-- **Frequency-Aware Refinement:** Uses frequency and perceptual losses for cleaner, sharper results.
-- **Lightweight Model:** Optimized for fast inference with minimal VRAM usage.
+- **Temporal stability:** Reduces flicker, shimmer, and sub-pixel jitter across frames.
+- **DLAA-inspired refinement:** Improves edge quality while keeping the original resolution.
+- **Motion-aware cleanup:** Helps reduce ghosting and trailing artifacts in moving scenes.
+- **Edge-preserving detail:** Uses edge detection to clean aliasing without over-blurring fine texture.
+- **Lightweight inference:** Designed for ComfyUI post-processing with modest VRAM usage.
 
 ---
 
@@ -83,34 +81,31 @@ Anti-aliasing nodes for ComfyUI image and video workflows. VideoTAADLAA combines
 ---
 
 ## 🚀 How to use
-
 Add the node to your workflow and choose a preset.
 
 Recommended starting point:
 
 - Use **Auto** for general footage.
-- Use **Balanced** for stable video cleanup.
-- Use **Detail** for images, hair, fur, wires, and high-detail edges.
-- Use **Smooth** for smoother motion and softer temporal blending. 
+- Use **Performance** for longer videos or faster previews.
+- Use **Balanced** for stable video cleanup with a good quality/speed balance.
+- Use **High Detail** for hair, fur, wires, fine lines, and high-detail edges.
 
 ---
 
-### Presets
-> Presets replace manual parameter tuning and are designed to cover most use cases.
+The node uses a simple game-style preset system:
 
-Built-in presets for common use cases:
-
-- **Auto** — balanced default behavior.
-- **Balanced** — stable anti-aliasing with moderate sharpening.
-- **Detail** — stronger edge and detail reconstruction.
-- **Smooth** — smoother temporal blending for softer motion.
+| Preset | Description |
+|---|---|
+| **Auto** | Automatically adjusts settings based on scene motion. Good default for most videos. |
+| **Performance** | Faster processing for longer videos. Uses lighter detail cleanup while keeping the image stable. |
+| **Balanced** | General-purpose preset with a balance between quality and speed. |
+| **High Detail** | Best quality for fine detail, edge cleanup, and temporal refinement. Slower. |
 
 Start with **Auto**, then adjust based on your content.
 
 ---
 
 ## Installation
-
 1. Install via **ComfyUI Manager** (Search for "Anti-Aliasing Pack") or clone this repo into your `custom_nodes` folder.
 2. **Note:** The required models will be automatically downloaded when you first run the node. 
 3. No additional Python dependencies (requirements) are required.
