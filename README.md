@@ -81,16 +81,12 @@ Both models keep the original image resolution and are not ESRGAN models.
 ---
 
 ## 🚀 How to use
-Add the node to your workflow and choose a preset.
-
 Recommended starting point:
 
 - Use **Auto** for general footage.
 - Use **Performance** for longer videos or faster previews.
 - Use **Balanced** for stable video cleanup with a good quality/speed balance.
 - Use **High Detail** for hair, fur, wires, fine lines, and high-detail edges.
-
----
 
 The node uses a simple game-style preset system:
 
@@ -107,8 +103,8 @@ Start with **Auto**, then adjust based on your content.
 
 ## Installation
 1. Install via **ComfyUI Manager** (Search for "Anti-Aliasing Pack") or clone this repo into your `custom_nodes` folder.
-2. **Note:** The required models will be automatically downloaded when you first run the node. 
-3. No additional Python dependencies (requirements) are required.
+2. The required model files are included with this custom node.
+3. No additional Python dependencies are required.
 
 ---
 
