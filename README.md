@@ -1,4 +1,4 @@
-# ComfyUI Video Anti-Aliasing Pack & MiniMax H3 Upscaler
+# ComfyUI Video Anti-Aliasing & MiniMax H3 Upscaler
 <p align="center">
   <img src="https://img.shields.io/badge/ComfyUI--Manager-Verified-green?style=flat-square&logo=github" alt="ComfyUI Manager Verified">
   <img src="https://flat.badgen.net/github/release/SOLRICKS/comfyui-solricks?icon=github&label=release&color=orange&cache=3600" alt="Release">
@@ -46,14 +46,12 @@ Upscale an existing H3 video with a learned latent upscaler, then refine detail 
 
 ### Models on Hugging Face
 
-Download the models and example workflows from [SOLRICKS/MiniMax-H3-Upscaler](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler), part of the [Visual AI Models & Tools](https://huggingface.co/collections/SOLRICKS/visual-ai-models-and-tools) collection.
+Download the models and example workflows from the [Visual AI Models & Tools](https://huggingface.co/collections/SOLRICKS/visual-ai-models-and-tools) collection.
 
 | Model | Download | Place in |
 |---|---|---|
 | Experimental INT8 refiner LoRA | [h3_upscale_refiner_int8.safetensors](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/h3_upscale_refiner_int8.safetensors?download=true) | `ComfyUI/models/loras/` |
 | FP16 latent upscaler | [minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors?download=true) | `ComfyUI/models/latent_upscale_models/` |
-
-Upstream alternatives: [FP16 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler/tree/main/minimax_h3_latent_upscaler_3d_conv_v1) and [BF16 refiner LoRA](https://huggingface.co/sandpies/ComfyUI-H3-Video-Upsampler/blob/main/lora/open_h3_regenerate_2k_r256pp_bf16.safetensors). The node also accepts the original BF16 refiner filename.
 
 You also need a compatible **MiniMax H3 FL2VA diffusion model** and **H3 video VAE**, such as the files in [Kijai/MiniMax-H3-experimental](https://huggingface.co/Kijai/MiniMax-H3-experimental). Put these in `models/diffusion_models/` and `models/vae/` respectively. Connect a model without generation/Turbo/style LoRAs: this node applies the refiner LoRA itself.
 
@@ -73,7 +71,7 @@ Required connections: **model**, **vae**, **images**. Optional: **conditioning**
 |---|---|
 | `upscale_model` | Select the installed H3 latent upscaler. |
 | `megapixels` | Set target area; default 2.0. H3 dimensions are aligned to 32 pixels. Choose a target at least as large as the input. |
-| `lora` | Select the refiner LoRA, including the SOLRICKS INT8 repack or upstream BF16 file. |
+| `lora` | Select the refiner LoRA, including the INT8 repack or upstream BF16 file. |
 | `enable temporal chunking` | Allow overlapping time windows to manage longer clips and VRAM use. |
 | `enable spatial tiling` | Allow overlapping spatial tiles for larger frames. |
 
@@ -81,7 +79,7 @@ Refinement defaults are fixed in the code: two Euler steps, seed 42, LoRA streng
 
 The node provides a green progress bar and cancellation checks between processing batches, model calls and sampler steps. An active GPU/VAE call must return before cancellation can be handled. Routine console messages are deduplicated; warnings and errors remain visible.
 
-Temporal chunking and spatial tiling limit per-pass model work. The full source and output IMAGE batches still occupy system RAM. The experimental INT8 refiner has measured per-matrix relative error of 8.24% median and 28.41% maximum; these are numerical errors rather than visual-quality percentages. INT8 storage is approximately half the BF16 file size and is lossy; identical visual quality, faster inference and lower runtime VRAM are not guaranteed.
+Temporal chunking and spatial tiling limit per-pass model work. The full source and output IMAGE batches still occupy system RAM. The INT8 refiner has measured per-matrix relative error of 8.24% median and 28.41% maximum; these are numerical errors rather than visual-quality percentages. INT8 storage is approximately half the BF16 file size and is lossy; identical visual quality, faster inference and lower runtime VRAM are not guaranteed.
 
 ---
 
