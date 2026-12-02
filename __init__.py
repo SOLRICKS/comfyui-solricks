@@ -71,4 +71,20 @@ except Exception as e:
     print(f"[SOLRICKS] GB10-Attn failed to load: {type(e).__name__}: {e}")
 
 
+try:
+    from .SafetyChecker import (
+        NODE_CLASS_MAPPINGS as SAFETY_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as SAFETY_NAMES,
+    )
+
+    NODE_CLASS_MAPPINGS.update(SAFETY_MAPPINGS)
+    NODE_DISPLAY_NAME_MAPPINGS.update(SAFETY_NAMES)
+
+except Exception as e:
+    print(
+        f"[SOLRICKS] Safety Checker failed to load: "
+        f"{type(e).__name__}: {e}"
+    )
+    
+
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
