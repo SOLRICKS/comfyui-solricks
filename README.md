@@ -10,7 +10,7 @@
 
 > Available in **ComfyUI Manager**. Search for **SOLRICKS**.
 
-Anti-aliasing, detail refinement, cinematic effects, and MiniMax H3 upscaling for ComfyUI image and video workflows. VideoTAADLAA combines temporal anti-aliasing, jittered sampling, and DLAA-inspired refinement for cleaner, more stable edges. VideoDetailRefiner adds a lightweight detail and texture refinement pass for image and video outputs.
+Anti-aliasing, detail refinement, cinematic effects, MiniMax H3 upscaling, GPU attention optimization, and multilingual prompt filtering for ComfyUI image and video workflows.
 
 ---
 
@@ -199,6 +199,32 @@ Recommended starting point:
 | **Video High Detail** | Stronger detail and texture refinement for fine edges, hair, fur, fabric, and micro-texture. |
 | **Soft** | Safer refinement with smoother output and stronger protection. |
 | **Performance** | Faster processing with model pass disabled. Useful for previews and lower VRAM setups. |
+
+---
+
+## Safety Checker
+
+**Rule-based · No model required**
+
+A lightweight, multilingual prompt safety filter for public AI image and video generation workflows.
+
+### Features
+
+- **Multilingual prompt filtering** — Supports rule-based prompt filtering across 15 languages.
+- **SHA-256** — Hashed keyword and phrase definitions.
+- **Content filtering** — Detects restricted content terms, minor-related keywords, and age expressions.
+- **Lightweight** — Single Python file with no external dependencies.
+- **CPU-only** — No additional VRAM required.
+- **Model-free** — No model downloads, API keys, or environment variables required.
+- **Ready to use** — Works directly after installation via GitHub or ComfyUI Manager.
+
+### Usage
+
+`Text / Prompt → Safety Checker → CLIP Text Encode`
+
+Restricted prompts stop workflow execution before generation.
+
+> Note: This node provides rule-based text filtering. It does not classify generated images or guarantee complete content safety.
 
 ---
 
