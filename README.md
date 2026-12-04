@@ -244,7 +244,7 @@ Restricted prompts stop workflow execution before generation.
 ---
 
 ## Installation
-1. Install via **ComfyUI Manager** by searching for **SOLRICKS** or **Anti-Aliasing Pack**, or clone this repo into your `custom_nodes` folder.
+1. Install via **ComfyUI Manager** by searching for **SOLRICKS** or clone this repo into your `custom_nodes` folder.
 2. The anti-aliasing/refinement model files are included in the repository. `DLAANet.safetensors` (required) and `DLAATexture.safetensors` (optional) are loaded from the directory containing `VideoTAADLAA.py`; legacy `.pth` checkpoints are also supported. MiniMax H3 model files are downloaded separately using the links above.
 3. MiniMax H3 Upscaler requires a current ComfyUI with H3 latent upscaling support. The current GitHub/main package registers the node automatically; no manual `__init__.py` changes are required. Restart ComfyUI after installing or updating the pack.
 4. No additional upscaler node pack is required. The example video workflow uses VideoHelperSuite for MP4 export.
