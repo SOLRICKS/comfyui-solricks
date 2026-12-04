@@ -16,7 +16,7 @@ Anti-aliasing, detail refinement, cinematic effects, MiniMax H3 upscaling, GPU a
 
 > [!IMPORTANT]
 > **Disclaimer**
-> The anti-aliasing nodes do not use NVIDIA's closed-source SDKs or native DLAA/DLSS binaries. Instead, they are custom adaptations of Temporal and Spatial Anti-Aliasing techniques commonly found in modern game engines, rebuilt entirely from scratch using PyTorch tensor architecture specifically for ComfyUI video post-processing.
+> The anti-aliasing nodes implement temporal and spatial anti-aliasing techniques in PyTorch for ComfyUI video post-processing. They do not use NVIDIA's proprietary DLAA/DLSS SDKs or binaries.
 
 ---
 
