@@ -244,7 +244,7 @@ Restricted prompts stop workflow execution before generation.
 ---
 
 ## Installation
-1. Install via **ComfyUI Manager** by searching for **SOLRICKS** or **Anti-Aliasing Pack**, or clone this repo into your `custom_nodes` folder.
+1. Install via **ComfyUI Manager** by searching for **SOLRICKS** or clone this repo into your `custom_nodes` folder.
 2. The anti-aliasing/refinement model files are included in the repository. `DLAANet.safetensors` (required) and `DLAATexture.safetensors` (optional) are loaded from the directory containing `VideoTAADLAA.py`; legacy `.pth` checkpoints are also supported. MiniMax H3 model files are downloaded separately using the links above.
 3. MiniMax H3 Upscaler requires a current ComfyUI with H3 latent upscaling support. The current GitHub/main package registers the node automatically; no manual `__init__.py` changes are required. Restart ComfyUI after installing or updating the pack.
 4. No additional upscaler node pack is required. The example video workflow uses VideoHelperSuite for MP4 export.
@@ -252,4 +252,4 @@ Restricted prompts stop workflow execution before generation.
 ---
 
 ## License
-SOLRICKS node code is licensed under the MIT License; see [LICENSE](LICENSE). Separately downloaded model weights keep their own licenses. The H3 refiner follows the [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/6818f6c32d12b210915e44ad56a4228c2608f160/LICENSE); the [LBH-123-AI latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) is Apache-2.0. The SOLRICKS INT8 file is a conversion of an upstream refiner, without additional training.
+SOLRICKS node code is licensed under the [MIT License](LICENSE). Separately downloaded model weights keep their own licenses. The H3 refiner follows the [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/6818f6c32d12b210915e44ad56a4228c2608f160/LICENSE).
