@@ -252,4 +252,4 @@ Restricted prompts stop workflow execution before generation.
 ---
 
 ## License
-SOLRICKS node code is licensed under the MIT License; see [LICENSE](LICENSE). Separately downloaded model weights keep their own licenses. The H3 refiner follows the [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/6818f6c32d12b210915e44ad56a4228c2608f160/LICENSE); the [LBH-123-AI latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) is Apache-2.0. The SOLRICKS INT8 file is a conversion of an upstream refiner, without additional training.
+SOLRICKS node code is licensed under the [MIT License](LICENSE). Separately downloaded model weights keep their own licenses. The H3 refiner follows the [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/6818f6c32d12b210915e44ad56a4228c2608f160/LICENSE). The FP16 latent upscaler is licensed under Apache-2.0. The SOLRICKS INT8 file is a conversion of an upstream refiner, without additional training.
