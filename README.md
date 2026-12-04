@@ -73,6 +73,7 @@ Required connections: **model**, **vae**, **images**. Optional: **conditioning**
 | `lora` | Select the refiner LoRA, including the INT8 repack or upstream BF16 file. |
 | `enable temporal chunking` | Allow overlapping time windows to manage longer clips and VRAM use. |
 | `enable spatial tiling` | Allow overlapping spatial tiles for larger frames. |
+| `preserve source detail` | Retain source-grid texture and tone while keeping finer H3 detail. At matching dimensions, returns the source RGB directly. |
 
 Refinement defaults are fixed in the code: two Euler steps, seed 42, LoRA strength 0.8 and redraw start 0.6. Sparse attention is preferred, with dense fallback for unsupported sparse backends. Recognized OOMs retry smaller windows.
 
@@ -106,6 +107,8 @@ Lightweight attention optimization for NVIDIA GB10 Grace Blackwell systems, usin
 **Compatibility:** Requires a recent ComfyUI version with native Sol-Attn support and a compatible CUDA environment.
 
 > **Note:** Avoid combining GB10-Attn with other attention replacement patches on the same model.
+
+> **Status:** Inspect the `status` output or console log to confirm whether the patch was applied. With `strict` disabled, an unsupported setup returns the original model and logs a warning; with `strict` enabled, it raises an error. Patch activation is not a guarantee of speedup or use on every attention call.
 
 > **Experimental:** GB10-specific performance benchmarks and visual quality validation are pending.
 
@@ -176,6 +179,16 @@ The node uses a simple game-style preset system:
 
 Start with **Auto**, then adjust based on your content.
 
+### Anti-aliasing controls
+
+| Control | Purpose |
+|---|---|
+| `dlaa_intensity` | Overall processing strength (0–2). 0 bypasses processing; default 1.0. |
+| `texture_intensity` | Optional learned texture refinement (0–2). 0 disables the texture pass; default 1.0. Requires the optional checkpoint and an enabled preset. |
+| `motion_stability` | Motion-dependent suppression of detail and texture enhancement (0.5–2). Higher values help reduce shimmer in moving areas; default 1.0. |
+
+For long videos split into consecutive frame batches, use **Video Anti-Aliasing (TAA + DLAA) – Video Chunks**. Connect the `state` output to the next chunk's `previous_state`, keeping the resolution and settings unchanged. Leave `previous_state` disconnected for the first chunk or a new clip.
+
 For LTX or Wan workflows, run this node separately as the final post-process.
 
 ---
@@ -230,8 +243,8 @@ Restricted prompts stop workflow execution before generation.
 
 ## Installation
 1. Install via **ComfyUI Manager** by searching for **SOLRICKS** or **Anti-Aliasing Pack**, or clone this repo into your `custom_nodes` folder.
-2. The anti-aliasing/refinement model files are included. MiniMax H3 model files are downloaded separately using the links above.
-3. MiniMax H3 Upscaler requires a current ComfyUI with H3 latent upscaling support. For the new node, use the current GitHub/main version of this repository and restart ComfyUI.
+2. The anti-aliasing/refinement model files are included in the repository. `DLAANet.safetensors` (required) and `DLAATexture.safetensors` (optional) are loaded from the directory containing `VideoTAADLAA.py`; legacy `.pth` checkpoints are also supported. MiniMax H3 model files are downloaded separately using the links above.
+3. MiniMax H3 Upscaler requires a current ComfyUI with H3 latent upscaling support. The current GitHub/main package registers the node automatically; no manual `__init__.py` changes are required. Restart ComfyUI after installing or updating the pack.
 4. No additional upscaler node pack is required. The example video workflow uses VideoHelperSuite for MP4 export.
 
 ---
