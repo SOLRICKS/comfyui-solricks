@@ -39,7 +39,9 @@ the source RGB directly when protection is enabled.
 Refinement uses a seeded clip-wide noise field and normalized overlap-add.
 "stepped" updates overlapping time/space windows together at every sigma;
 "crossfade" refines time windows separately, with joint spatial steps inside
-each window. A smaller token budget is retried after a recognized OOM.
+each window. A smaller token budget is retried after a recognized OOM. The
+initial budget accounts for available memory and estimated offloadable models.
+Decode retries smaller aligned temporal windows if core VAE recovery fails.
 This is a distinct implementation; bit-identical output to other plugins
 is not claimed. There is no auxiliary face-detector/refinement pass.
 
@@ -47,7 +49,8 @@ This IMAGE node holds source and output frame batches in RAM. Chunking
 controls model work, not the storage required by the IMAGE type.
 
 Performance changes keep model precision, sigma schedules, noise seeds,
-window geometry and blend arithmetic unchanged. Sampler/preview setup is
+window geometry at the same budget, and blend arithmetic unchanged. Different
+window plans can change the output. Sampler/preview setup is
 reused during a run; unused x0 previews are not retained. Host-side zero
 noise and blend workspaces are reused, and decoder context is cropped
 before transfer/casting to avoid extra full-resolution temporary frames.
@@ -93,6 +96,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+import gc
 import importlib
 import inspect
 import logging
@@ -100,6 +104,7 @@ import math
 import os
 import threading
 import time
+import traceback
 
 import numpy as np
 from PIL import Image
@@ -333,8 +338,12 @@ def _time_regions(tokens, height, width, budget, chunking):
     return _overlapping_intervals(tokens, span, 10, quantum=5)
 
 
+class _RecoveryOOM(RuntimeError):
+    """A stage exhausted its memory recovery options."""
+
+
 def _out_of_memory(error):
-    if isinstance(error, (torch.cuda.OutOfMemoryError, MemoryError)):
+    if isinstance(error, (torch.cuda.OutOfMemoryError, MemoryError, _RecoveryOOM)):
         return True
     if not isinstance(error, RuntimeError):
         return False
@@ -344,6 +353,80 @@ def _out_of_memory(error):
         "hip out of memory", "hip error: out of memory", "mps backend out of memory",
         "mps out of memory", "defaultcpuallocator: can't allocate memory",
     )) or "defaultcpuallocator: can't allocate memory" in message
+
+
+_GIB = 1024 ** 3
+
+
+def _discard_failed_frames(error):
+    """Release tensor locals in unwound frames, including chained exceptions.
+
+    Call only for a recognized, recoverable failure. Active frames are left
+    intact by traceback.clear_frames; the handler must also exit before retry.
+    """
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if current.__traceback__ is not None:
+            traceback.clear_frames(current.__traceback__)
+        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+
+
+def _reclaimable_model_bytes(management, device, model, properties):
+    """Estimate reclaimable weights without evicting models or counting target weights.
+
+    Dynamic mappings and unified-memory devices are not credited: their logical
+    loaded size need not equal independently reclaimable device memory.
+    """
+    if (getattr(properties, "integrated", False)
+            or "gb10" in str(getattr(properties, "name", "")).lower()):
+        return 0
+    loaded_models = getattr(management, "loaded_models", None)
+    if not callable(loaded_models):
+        return 0
+    target = getattr(model, "model", model)
+    seen, reclaimable = set(), 0
+    for patcher in loaded_models():
+        if patcher is None:
+            continue
+        backing = getattr(patcher, "model", patcher)
+        if backing is target or id(backing) in seen:
+            continue
+        if getattr(patcher, "load_device", None) != device:
+            continue
+        current_device = getattr(patcher, "current_loaded_device", None)
+        if not callable(current_device) or current_device() != device:
+            continue
+        if getattr(getattr(patcher, "offload_device", None), "type", None) != "cpu":
+            continue
+        dynamic = getattr(patcher, "is_dynamic", None)
+        size = getattr(patcher, "loaded_size", None)
+        if not callable(dynamic) or dynamic() or not callable(size):
+            continue
+        seen.add(id(backing))
+        reclaimable += max(0, int(size()))
+    return reclaimable
+
+
+def _adaptive_token_budget(total, free, reclaimable=0, reserve=0):
+    """Capacity-based ceiling with a conservative pressure-sensitive starting point.
+
+    Tokens/GiB is the existing heuristic, not a measured activation-memory model.
+    Keep the old plan when capacity is effectively available; reduce it when
+    memory pressure is detected. The existing OOM retries remain authoritative.
+    """
+    total = max(0, int(total))
+    available = min(total, max(0, int(free)) + max(0, int(reclaimable)))
+    idle_headroom = min(total // 10, max(_GIB, int(total * 0.05)))
+    reserve = max(_GIB, int(total * 0.05), int(reserve))
+    ceiling = max(12288, min(65536, total * 2 // _GIB * 1024))
+    if available >= total - idle_headroom and reserve <= max(_GIB, total // 10):
+        return ceiling
+    usable = max(0, available - reserve)
+    return max(4096, min(ceiling, usable * 2 // _GIB * 1024))
 
 
 class _NodeProgress:
@@ -402,6 +485,7 @@ class _Runtime:
         """Drop stage references; force global unloading only for recovery."""
         self._clear_sampler()
         if unload:
+            gc.collect()
             self.mm.unload_all_models()
             self.mm.soft_empty_cache()
 
@@ -419,14 +503,24 @@ class _Runtime:
         self._refine_total = max(1, total)
         self.progress.update(45)
 
-    def budget(self, requested):
+    def budget(self, requested, model=None):
         if requested > 0:
+            log.info("%s Refinement token budget: %d (explicit).", _LOG, requested)
             return int(requested)
         device = self.mm.get_torch_device()
         if device.type != "cuda":
             return 16384
-        gigabytes = torch.cuda.get_device_properties(device).total_memory / 1073741824
-        return max(12288, min(65536, int(gigabytes * 2048) // 1024 * 1024))
+        properties = torch.cuda.get_device_properties(device)
+        total = int(properties.total_memory)
+        free = int(self.mm.get_free_memory(device))
+        reclaimable = _reclaimable_model_bytes(self.mm, device, model, properties)
+        reserve_fn = getattr(self.mm, "minimum_inference_memory", None)
+        reserve = int(reserve_fn()) if callable(reserve_fn) else 0
+        budget = _adaptive_token_budget(total, free, reclaimable, reserve)
+        log.info("%s Refinement token budget: %d (available %.2f / %.2f GiB; "
+                 "estimated offloadable %.2f GiB; minimum runtime reserve %.2f GiB).", _LOG, budget,
+                 free / _GIB, total / _GIB, reclaimable / _GIB, reserve / _GIB)
+        return budget
 
     def enlarge(self, video, filename, target, allow_chunks):
         from comfy.nested_tensor import NestedTensor
@@ -455,11 +549,12 @@ class _Runtime:
         except Exception as error:
             if not _out_of_memory(error) or not allow_chunks:
                 raise
-            self.check_cancel()
-            self.release(unload=True)
-            self.notice("upscale_memory", "VRAM limit reached; splitting latent upscale into time sections.")
+            _discard_failed_frames(error)
         finally:
             self.release()
+        self.check_cancel()
+        self.release(unload=True)
+        self.notice("upscale_memory", "VRAM limit reached; splitting latent upscale into time sections.")
 
         for span in (30, 15, 5):
             self.check_cancel()
@@ -468,6 +563,7 @@ class _Runtime:
             intervals = _overlapping_intervals(video.shape[2], span, min(5, span - 1), quantum=5)
             accum = torch.zeros((1, 24, video.shape[2], target[1] // 16, target[0] // 16))
             norm = torch.zeros(1, 1, video.shape[2], 1, 1)
+            part = weight = None
             try:
                 for index, (begin, end) in enumerate(intervals, 1):
                     part = call(video[:, :, begin:end].contiguous())
@@ -479,10 +575,13 @@ class _Runtime:
             except Exception as error:
                 if not _out_of_memory(error):
                     raise
-                self.release(unload=True)
+                _discard_failed_frames(error)
             finally:
                 self.release()
-        raise RuntimeError("H3 latent upscale could not fit even a short section in memory.")
+            del accum, norm, part, weight
+            self.check_cancel()
+            self.release(unload=True)
+        raise _RecoveryOOM("H3 latent upscale could not fit even a short section in memory.")
 
     def audio_latent(self, audio, audio_vae, wanted, fps):
         self.check_cancel()
@@ -898,41 +997,62 @@ def _output_audio(audio, frame_count, fps):
             "sample_rate": sample_rate}
 
 
-def _decode_frames(runtime, vae, video, count, source_images=None):
+def _decode_window(runtime, vae, video, begin, end, keep):
+    """Decode one aligned window, retaining only its committed RGB frames."""
+    context_begin = max(0, begin - 5)
+    context_end = min(video.shape[2], end + 7)
+    skip = _frame_boundary(begin) - _frame_boundary(context_begin)
+    frames = vae.decode(video[:, :, context_begin:context_end].contiguous())
+    runtime.check_cancel()
+    frames = frames.reshape(-1, *frames.shape[-3:])
+    if len(frames) < skip + keep:
+        raise RuntimeError("The connected VAE decoded fewer frames than the H3 time layout requires.")
+    # Transfer only the kept RGB frames and cast on the CPU as before.
+    return frames[skip:skip + keep, ..., :3].cpu()
+
+
+def _decode_frames(runtime, vae, video, count, source_images=None, allow_retry=True):
     runtime.progress.update(90)
     height, width = video.shape[3] * 16, video.shape[4] * 16
     output = torch.empty(count, height, width, 3, dtype=torch.float32, device="cpu")
-    written = 0
-    # Chunk boundaries are complete 17-frame / 5-token groups. Neighbouring
-    # groups are decoded as context, then discarded before writing the output.
-    for begin in range(0, video.shape[2], 30):
+    written, begin, span = 0, 0, 30
+    # Retain the original context and normal 30-token geometry. Only failed
+    # windows are reduced; already committed frames are never decoded again.
+    while begin < video.shape[2] and written < count:
         runtime.check_cancel()
-        end = min(video.shape[2], begin + 30)
-        context_begin = max(0, begin - 5)
-        context_end = min(video.shape[2], end + 7)
-        skip = _frame_boundary(begin) - _frame_boundary(context_begin)
+        end = min(video.shape[2], begin + span)
         keep = min(_frame_boundary(end) - _frame_boundary(begin), count - written)
         if keep <= 0:
             break
-        frames = vae.decode(video[:, :, context_begin:context_end].contiguous())
+        try:
+            kept = _decode_window(runtime, vae, video, begin, end, keep)
+        except Exception as error:
+            if not _out_of_memory(error):
+                raise
+            smaller = next((size for size in (20, 10, 5) if size < end - begin), None)
+            if not allow_retry or smaller is None:
+                raise RuntimeError("H3 VAE decode ran out of memory. Enable temporal chunking "
+                                   "or reduce output megapixels.") from error
+            _discard_failed_frames(error)
+        else:
+            runtime.check_cancel()
+            output[written:written + keep].copy_(kept)
+            del kept
+            if source_images is not None:
+                for index in range(written, written + keep):
+                    runtime.check_cancel()
+                    source_frame = source_images[index, ..., :3].detach().to(device="cpu", dtype=torch.float32)
+                    _preserve_source_frame(output[index].numpy(), source_frame.numpy())
+                    runtime.progress.section(90, 99, index + 1, count)
+            written += keep
+            begin = end
+            runtime.progress.section(90, 99, written, count)
+            continue
+        # No retry or model eviction while the failed decoder stack is live.
         runtime.check_cancel()
-        frames = frames.reshape(-1, *frames.shape[-3:])
-        if len(frames) < skip + keep:
-            raise RuntimeError("The connected VAE decoded fewer frames than the H3 time layout requires.")
-        # Transfer only the kept RGB frames; cast on the CPU rather than
-        # creating a full-resolution float32 temporary on the GPU.
-        kept = frames[skip:skip + keep, ..., :3].cpu()
-        del frames
-        output[written:written + keep].copy_(kept)
-        del kept
-        if source_images is not None:
-            for index in range(written, written + keep):
-                runtime.check_cancel()
-                source_frame = source_images[index, ..., :3].detach().to(device="cpu", dtype=torch.float32)
-                _preserve_source_frame(output[index].numpy(), source_frame.numpy())
-                runtime.progress.section(90, 99, index + 1, count)
-        written += keep
-        runtime.progress.section(90, 99, written, count)
+        runtime.release(unload=True)
+        span = smaller
+        runtime.notice(f"decode_memory_{span}", f"VRAM limit reached; retrying VAE decode with {span}-token windows.")
     if written != count:
         raise RuntimeError(f"Expected {count} output frames; decoded {written}.")
     return output
@@ -1084,7 +1204,7 @@ class SolricksMiniMaxH3Upscaler:
                                        schedule, audio_z, int(redraw_seed))
 
                 refiner = make_refiner()
-                budget = runtime.budget(int(tile_tokens))
+                budget = runtime.budget(int(tile_tokens), refined_model)
                 oom_retries = 0
                 try:
                     while True:
@@ -1095,29 +1215,38 @@ class SolricksMiniMaxH3Upscaler:
                             break
                         except Exception as error:
                             runtime.check_cancel()
-                            if _can_retry_without_local_sparse(attention_note, fallback_model, error):
-                                runtime.notice("sparse", "Native sparse unavailable; restarting on the pre-sparse attention path.")
+                            retry_sparse = _can_retry_without_local_sparse(attention_note, fallback_model, error)
+                            if retry_sparse:
                                 log.debug("Sparse sampling failed: %s", error)
-                                runtime.release(unload=True)
-                                refined_model = fallback_model
-                                attention_note = "baseline"
-                                refiner = make_refiner()
-                                continue
-                            if not _out_of_memory(error):
+                            elif _out_of_memory(error):
+                                smaller = max(4096, (budget // 2 // 1024) * 1024)
+                                if (not chunking and not tiling) or smaller >= budget or oom_retries >= 6:
+                                    raise RuntimeError("H3 redraw ran out of memory. Enable chunking/tiling or reduce output megapixels.") from error
+                                budget = smaller
+                                oom_retries += 1
+                            else:
                                 raise
-                            smaller = max(4096, (budget // 2 // 1024) * 1024)
-                            if (not chunking and not tiling) or smaller >= budget or oom_retries >= 6:
-                                raise RuntimeError("H3 redraw ran out of memory. Enable chunking/tiling or reduce output megapixels.") from error
-                            budget = smaller
-                            oom_retries += 1
-                            runtime.notice("refine_memory", "VRAM limit reached; retrying with smaller windows.")
+                            _discard_failed_frames(error)
+                        # Reuse the seeded noise field for OOM retries, but drop
+                        # failed workspaces and sampler state outside the handler.
+                        if retry_sparse:
+                            runtime.notice("sparse", "Native sparse unavailable; restarting on the pre-sparse attention path.")
+                            refiner = None
+                            runtime.release(unload=True)
+                            refined_model = fallback_model
+                            attention_note = "baseline"
+                            refiner = make_refiner()
+                        else:
+                            refiner._blend_scratch = None
+                            runtime.notice(f"refine_memory_{budget}", f"VRAM limit reached; retrying with token budget {budget}.")
                             runtime.release(unload=True)
                 finally:
                     del refiner, refined_model, fallback_model, audio_z
                     runtime.release()
             runtime.check_cancel()
             result = _decode_frames(runtime, vae, enlarged, frame_count,
-                                    source_images=images if preserve_source_detail else None)
+                                    source_images=images if preserve_source_detail else None,
+                                    allow_retry=bool(chunking))
             audio = _output_audio(audio, frame_count, source_fps)
             runtime.progress.update(100)
             log.info("%s Completed: %d frames, %dx%d, %.1fs.",
