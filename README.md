@@ -75,7 +75,9 @@ Required connections: **model**, **vae**, **images**. Optional: **conditioning**
 | `enable spatial tiling` | Allow overlapping spatial tiles for larger frames. |
 | `preserve source detail` | Retain source-grid texture and tone while keeping finer H3 detail. At matching dimensions, returns the source RGB directly. |
 
-Refinement defaults are fixed in the code: two Euler steps, seed 42, LoRA strength 0.8 and redraw start 0.6. Sparse attention is preferred, with dense fallback for unsupported sparse backends. Recognized OOMs retry smaller windows.
+Refinement is enabled by default, with two Euler steps, seed 42, LoRA strength 0.8 and redraw start 0.6. Native sparse attention is preferred when no existing attention replacements are detected. Existing GB10-Attn profiles and detected upstream attention hooks are preserved; they are not patched again or treated as a dense fallback. If this node's own sparse patch is unavailable, it can retry using its pre-patch attention path. Recognized OOMs retry smaller windows.
+
+Optional H3 compatibility and memory patches are logged when applied. The low-VRAM attention patch is skipped when existing attention hooks are detected. Incompatible optional APIs are reported; unexpected execution errors propagate instead of silently changing the attention path.
 
 The node provides a green progress bar and cancellation checks between processing batches, model calls and sampler steps. An active GPU/VAE call must return before cancellation can be handled. Routine console messages are deduplicated; warnings and errors remain visible.
 
