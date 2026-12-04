@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 SOLRICKS
+# MiniMax H3 Upscaler
 """MiniMax H3 Upscaler by SOLRICKS, version 0.2.7.
 
 This is a new implementation of the SOLRICKS node. It does not bundle code
@@ -76,18 +77,12 @@ file logs and messages from other execution contexts remain available.
 
 Installation
 ------------
-Place MiniMaxH3Upscaler.py in custom_nodes/comfyui-solricks, and add these
-lines to that package's __init__.py before its __all__ assignment:
-
-    try:
-        from .MiniMaxH3Upscaler import (
-            NODE_CLASS_MAPPINGS as H3_UPSCALER_MAPPINGS,
-            NODE_DISPLAY_NAME_MAPPINGS as H3_UPSCALER_NAMES,
-        )
-        NODE_CLASS_MAPPINGS.update(H3_UPSCALER_MAPPINGS)
-        NODE_DISPLAY_NAME_MAPPINGS.update(H3_UPSCALER_NAMES)
-    except Exception as e:
-        print(f"[SOLRICKS] MiniMaxH3Upscaler failed to load: {type(e).__name__}: {e}")
+Install the SOLRICKS pack via ComfyUI Manager or clone the repository into
+ComfyUI/custom_nodes/comfyui-solricks. Install the required H3 model files in
+ComfyUI's model directories and use a current ComfyUI with H3 core support.
+The pack's __init__.py registers this node automatically; no manual edit
+is required. Select the installed upscaler and refiner LoRA in the node.
+See the repository README for model links and example workflows.
 
 Restart ComfyUI and search for MiniMax H3 Upscaler.
 """
@@ -110,6 +105,7 @@ __version__ = "0.2.7"
 _MODEL_FOLDER = "latent_upscale_models"
 _UPSCALE_FILE = "minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors"
 _LORA_FILE = "h3_upscale_refiner_bf16.safetensors"
+log = logging.getLogger("MiniMaxH3Upscaler")
 _LOG = "[SOLRICKS MiniMax H3 Upscaler]"
 _LOG_SCOPE = ContextVar("solricks_h3_log_scope", default=None)
 
@@ -402,7 +398,7 @@ class _Runtime:
     def notice(self, key, message):
         if key not in self._notices:
             self._notices.add(key)
-            print(f"{_LOG} {message}", flush=True)
+            log.warning("%s %s", _LOG, message)
 
     def begin_refinement(self, total):
         self.check_cancel()
@@ -615,7 +611,7 @@ def _prepare_model(model, filename, strength, attention, runtime=None, lora_cach
             try:
                 refined = _first(implementation.execute(model=refined, **arguments))
             except (AttributeError, TypeError) as error:
-                logging.getLogger(__name__).debug("Optional %s patch skipped: %s", name, error)
+                log.debug("Optional %s patch skipped: %s", name, error)
     dense_model = refined
     applied_attention = "dense"
     if attention == "sparse":
@@ -632,7 +628,7 @@ def _prepare_model(model, filename, strength, attention, runtime=None, lora_cach
             if runtime is not None:
                 runtime.check_cancel()
                 runtime.notice("sparse", "Sparse attention unavailable; using dense.")
-            logging.getLogger(__name__).debug("Sparse attention setup failed: %s", error)
+            log.debug("Sparse attention setup failed: %s", error)
     if runtime is not None:
         runtime.check_cancel()
     return refined, applied_attention, dense_model
@@ -837,10 +833,12 @@ class SolricksMiniMaxH3Upscaler:
             "required": {
                 "model": ("MODEL", {"tooltip": "Plain MiniMax H3 FL2VA diffusion model."}),
                 "vae": ("VAE", {"tooltip": "MiniMax H3 video VAE with a decoder."}),
-                "images": ("IMAGE",),
-                "upscale_model": (_model_names(),),
-                "megapixels": ("FLOAT", {"default": 2.0, "min": 0.1, "max": 16.0, "step": 0.05}),
-                "lora": (loras, {"default": _LORA_FILE if _LORA_FILE in loras else loras[0]}),
+                "images": ("IMAGE", {"tooltip": "Ordered source video frames to upscale."}),
+                "upscale_model": (_model_names(), {"tooltip": "Select the installed H3 latent upscaler model."}),
+                "megapixels": ("FLOAT", {"default": 2.0, "min": 0.1, "max": 16.0, "step": 0.05,
+                                         "tooltip": "Target area in megapixels (1,048,576 pixels per unit), aligned to 32-pixel dimensions. No downscaling."}),
+                "lora": (loras, {"default": _LORA_FILE if _LORA_FILE in loras else loras[0],
+                                 "tooltip": "Select an H3 upscale refiner LoRA. None skips LoRA loading, not the refinement stage."}),
                 "enable temporal chunking": ("BOOLEAN", {
                     "default": True,
                     "tooltip": "Allow overlapping time windows for long clips or limited VRAM."}),
@@ -916,8 +914,8 @@ class SolricksMiniMaxH3Upscaler:
             result = images[..., :3].detach().to(device="cpu", dtype=torch.float32)
             soundtrack = _output_audio(audio, frame_count, source_fps)
             progress.update(100)
-            print(f"{_LOG} Source detail: returning {frame_count} original RGB frames at "
-                  f"{target[0]}x{target[1]}.", flush=True)
+            log.info("%s Source detail: returning %d original RGB frames at %dx%d.",
+                     _LOG, frame_count, target[0], target[1])
             return result, soundtrack
         _model_names()
         if canvas != target:
@@ -931,9 +929,9 @@ class SolricksMiniMaxH3Upscaler:
         started = time.perf_counter()
         padded, latent_steps, audio_steps = runtime.clock(frame_count)
         protection = "on" if preserve_source_detail else "off"
-        print(f"{_LOG} Starting: {frame_count} frames, "
-              f"{images.shape[2]}x{images.shape[1]} -> {target[0]}x{target[1]}, "
-              f"source detail={protection}.", flush=True)
+        log.info("%s Starting: %d frames, %dx%d -> %dx%d, source detail=%s.",
+                 _LOG, frame_count, images.shape[2], images.shape[1],
+                 target[0], target[1], protection)
         succeeded = False
         try:
             runtime.check_cancel()
@@ -978,7 +976,7 @@ class SolricksMiniMaxH3Upscaler:
                             runtime.check_cancel()
                             if attention_note == "sparse" and _sparse_unavailable(error):
                                 runtime.notice("sparse", "Sparse attention unavailable; restarting with dense.")
-                                logging.getLogger(__name__).debug("Sparse sampling failed: %s", error)
+                                log.debug("Sparse sampling failed: %s", error)
                                 runtime.release(unload=True)
                                 refined_model = dense_model
                                 attention_note = "dense (sparse unavailable)"
@@ -1001,12 +999,12 @@ class SolricksMiniMaxH3Upscaler:
                                     source_images=images if preserve_source_detail else None)
             audio = _output_audio(audio, frame_count, source_fps)
             runtime.progress.update(100)
-            print(f"{_LOG} Completed: {frame_count} frames, {target[0]}x{target[1]}, "
-                  f"{time.perf_counter() - started:.1f}s.", flush=True)
+            log.info("%s Completed: %d frames, %dx%d, %.1fs.",
+                     _LOG, frame_count, target[0], target[1], time.perf_counter() - started)
             succeeded = True
             return result, audio
         except runtime.mm.InterruptProcessingException:
-            print(f"{_LOG} Cancelled.", flush=True)
+            log.info("%s Cancelled.", _LOG)
             raise
         finally:
             runtime.release(unload=not succeeded)
