@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 SOLRICKS
+# GB10-Attn
 """GB10-Attn v0.1.2 (single-file ComfyUI node).
 
-Copy this file to ComfyUI/custom_nodes/GB10_Attn.py and restart.
+Install the SOLRICKS pack via ComfyUI Manager or clone the repository into
+ComfyUI/custom_nodes, then restart. For standalone use, copy this file to
+ComfyUI/custom_nodes/GB10_Attn.py and restart. Do not install both copies.
 
 This is a model-scoped *dispatcher*, not a new attention kernel. It uses the
 native Sol-Attn kernel in ComfyUI / comfy-kitchen when available. It does not
@@ -34,7 +37,7 @@ import math
 import torch
 
 __version__ = "0.1.2"
-_LOG = logging.getLogger("GB10Attn")
+log = logging.getLogger("GB10Attn")
 _MARKER = "_gb10_attn_v1"
 
 # No steps, seeds, model weights, LoRAs, CFG or other non-attention math modified.
@@ -59,7 +62,7 @@ def _failure(model, reason: str, strict: bool):
     if strict:
         raise RuntimeError(f"GB10-Attn: {reason}")
     message = f"[GB10-Attn] Original model returned: {reason}"
-    _LOG.warning(message)
+    log.warning(message)
     return model, message
 
 
@@ -82,8 +85,8 @@ class GB10Attn:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL",),
-                "enabled": ("BOOLEAN", {"default": True}),
+                "model": ("MODEL", {"tooltip": "Input diffusion model to patch. Avoid stacking other attention replacements."}),
+                "enabled": ("BOOLEAN", {"default": True, "tooltip": "Enable native sparse attention where supported; off returns the input model unchanged."}),
                 "profile": (["balanced", "quality", "speed", "dense_reference"], {
                     "default": "balanced",
                     "tooltip": "Quality is more conservative; speed is more approximate. "
@@ -217,8 +220,7 @@ class GB10Attn:
             "Fallback: existing dense backend for ineligible attention calls. "
             "This is an approximate attention mode, not a guaranteed speedup."
         )
-        _LOG.info(message)
-        print(message, flush=True)
+        log.info(message)
         return patched, message
 
 

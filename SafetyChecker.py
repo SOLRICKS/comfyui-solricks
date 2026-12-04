@@ -1,6 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 SOLRICKS
 # Safety Checker
-# v0.1.0
-# SOLRICKS
 
 import base64
 import hashlib
@@ -9,6 +9,7 @@ import re
 import unicodedata
 from types import MappingProxyType
 
+__version__ = "0.1.0"
 MAX_PROMPT_LENGTH = 10000
 log = logging.getLogger("SafetyChecker")
 
@@ -537,14 +538,20 @@ class SafetyChecker:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"prompt": (
-            "STRING", {"forceInput": True, "multiline": True}
+            "STRING", {
+                "forceInput": True, "multiline": True,
+                "tooltip": "Text to check before generation. Allowed text is returned unchanged; restricted text stops execution.",
+            }
         )}}
 
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("STRING",)
     FUNCTION = "check_prompt"
     CATEGORY = "SOLRICKS/Safety"
-    DESCRIPTION = "Rule-based prompt filtering. No model required"
+    DESCRIPTION = (
+        "Rule-based text prompt filtering. No model required. "
+        "Does not inspect generated images or videos or guarantee content safety."
+    )
 
     @classmethod
     def IS_CHANGED(cls, prompt):
