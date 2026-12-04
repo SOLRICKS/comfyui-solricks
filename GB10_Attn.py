@@ -31,6 +31,8 @@ and a comfy-kitchen build with a native Sol-Attn kernel for your device.
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import logging
 import math
 
@@ -64,6 +66,29 @@ def _failure(model, reason: str, strict: bool):
     message = f"[GB10-Attn] Original model returned: {reason}"
     log.warning(message)
     return model, message
+
+
+def _optional_module(name):
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as error:
+        if error.name and (name == error.name or name.startswith(error.name + ".")):
+            return None
+        raise
+
+
+def _compatible_call(function, *args, **kwargs):
+    if not callable(function):
+        return False
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return True
+    try:
+        signature.bind(*args, **kwargs)
+    except TypeError:
+        return False
+    return True
 
 
 def _device_info():
@@ -144,17 +169,15 @@ class GB10Attn:
 
         # Avoid stacking multiple copies of this node, which would add redundant
         # callbacks and could silently change the intended sparse schedule.
-        try:
-            options = model.model_options.get("transformer_options", {})
-            if options.get(_MARKER) is not None:
-                return _failure(model, "already patched by GB10-Attn; do not stack nodes", strict)
-        except (AttributeError, TypeError):
+        model_options = getattr(model, "model_options", None)
+        if not isinstance(model_options, dict):
             return _failure(model, "input is not a ComfyUI MODEL patcher", strict)
+        options = model_options.get("transformer_options", {})
+        if options.get(_MARKER) is not None:
+            return _failure(model, "already patched by GB10-Attn; do not stack nodes", strict)
 
-        try:
-            device, capability, label = _device_info()
-        except (ImportError, AttributeError, RuntimeError, AssertionError) as exc:
-            return _failure(model, f"cannot inspect CUDA device: {exc}", strict)
+        # Driver/runtime errors are not an unsupported-device result.
+        device, capability, label = _device_info()
 
         if capability is None:
             return _failure(model, f"CUDA GPU not active ({label})", strict)
@@ -167,20 +190,16 @@ class GB10Attn:
 
         # Import lazily: this file must load cleanly even when a ComfyUI wheel is
         # old, or if comfy-kitchen was installed without a compatible CUDA build.
-        try:
-            import comfy_kitchen as ck
-            from comfy_extras.nodes_sparse_attention import (
-                apply_block_sparse_attention,
-                parse_block_list,
-            )
-        except (ImportError, AttributeError) as exc:
-            return _failure(model, f"update ComfyUI + comfy-kitchen (missing native sparse API: {exc})", strict)
-
-        try:
-            native = bool(ck.sol_attn_is_available(device))
-        except (RuntimeError, AttributeError, TypeError) as exc:
-            return _failure(model, f"Sol-Attn availability check failed: {exc}", strict)
-        if not native:
+        ck = _optional_module("comfy_kitchen")
+        available = getattr(ck, "sol_attn_is_available", None)
+        core = _optional_module("comfy_extras.nodes_sparse_attention") if callable(available) else None
+        apply_block_sparse_attention = getattr(core, "apply_block_sparse_attention", None)
+        parse_block_list = getattr(core, "parse_block_list", None)
+        if not all(callable(fn) for fn in (available, apply_block_sparse_attention, parse_block_list)):
+            return _failure(model, "update ComfyUI + comfy-kitchen (missing native sparse API)", strict)
+        if not _compatible_call(available, device) or not _compatible_call(parse_block_list, dense_blocks):
+            return _failure(model, "incompatible native sparse API", strict)
+        if not available(device):
             return _failure(model, f"no native comfy-kitchen Sol-Attn kernel for {label}", strict)
 
         cfg = _PROFILES[profile]
@@ -189,25 +208,23 @@ class GB10Attn:
         if not math.isfinite(tau) or tau <= 0 or tau > 4.0:
             return _failure(model, "tau must be finite and between 0 and 4", strict)
 
-        try:
-            # Core creates a model clone and installs hooks on that clone only.
-            # Its native implementation preserves H3 text/audio/ref conditioning
-            # with exact-KV sink blocks and uses generic hooks for other models.
-            patched = apply_block_sparse_attention(
-                model,
-                tau=tau,
-                topk_ratio=0.0,               # Sol-Attn, not SLA/VSA-trained pattern
-                vsa=False,
-                start_percent=cfg["start"],
-                end_percent=cfg["end"],
-                min_tokens=min_tokens,
-                dense_blocks=parse_block_list(dense_blocks),
-                sink_conditioning="exact_kv_and_rows",
-                extra_tokens=cfg["extra_tokens"],
-                verbose=bool(verbose),
-            )
-        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError) as exc:
-            return _failure(model, f"core sparse patch could not be applied: {exc}", strict)
+        arguments = dict(
+            tau=tau,
+            topk_ratio=0.0,               # Sol-Attn, not SLA/VSA-trained pattern
+            vsa=False,
+            start_percent=cfg["start"],
+            end_percent=cfg["end"],
+            min_tokens=min_tokens,
+            dense_blocks=parse_block_list(dense_blocks),
+            sink_conditioning="exact_kv_and_rows",
+            extra_tokens=cfg["extra_tokens"],
+            verbose=bool(verbose),
+        )
+        if not _compatible_call(apply_block_sparse_attention, model, **arguments):
+            return _failure(model, "incompatible native sparse patch API", strict)
+        # Core creates its own clone. Exceptions raised inside a compatible API
+        # (including OOM, invalid data and driver failures) must propagate.
+        patched = apply_block_sparse_attention(model, **arguments)
 
         patched.model_options.setdefault("transformer_options", {})[_MARKER] = {
             "version": __version__, "profile": profile, "tau": tau,

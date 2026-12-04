@@ -63,14 +63,17 @@ The other widgets are megapixels, enable temporal chunking, enable spatial
 tiling and preserve source detail. The last control defaults to on. Turn
 it off to use the original H3 output, including same-size redraws.
 Internal refinement defaults are listed below the imports.
-Sparse attention is preferred automatically. Missing/unsupported sparse
-support falls back to a clean dense model, including at sampling time.
-OOM still follows the smaller-window retry path; unrelated errors propagate.
+Sparse attention is preferred automatically for inputs without detected attention
+replacements. Existing GB10-Attn/core sparse and detectable attention hooks are
+preserved. Only this node's own sparse patch can be retried on its pre-patch
+attention path; an upstream patch cannot be safely removed here. Optional
+registered patches are reported in the log. OOM still follows the smaller-window
+retry path; unrelated errors propagate.
 Only IMAGE and AUDIO are returned. A node-scoped ComfyUI progress bar tracks
 the stages and individual refinement steps; sampler terminal bars are disabled.
 Cancellation is checked between CPU batches, model calls and sampling steps.
 An active GPU kernel/VAE call must return before Python can handle cancellation.
-Console output is limited to start/end, cancellation and important fallbacks.
+Console output includes start/end, cancellation, applied patches and important fallbacks.
 Repeated ComfyUI model-management INFO messages are filtered from console
 handlers only while this node runs. The first model message, warnings/errors,
 file logs and messages from other execution contexts remain available.
@@ -90,6 +93,8 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+import importlib
+import inspect
 import logging
 import math
 import os
@@ -110,7 +115,8 @@ _LOG = "[SOLRICKS MiniMax H3 Upscaler]"
 _LOG_SCOPE = ContextVar("solricks_h3_log_scope", default=None)
 
 # Internal settings: fixed defaults keep the node's user interface compact.
-_DENOISE = 0.8
+_ENABLE_REFINEMENT = True
+_LORA_STRENGTH = 0.8
 _TILE_TOKENS = 0
 _SAMPLER = "euler"
 _SEED = 42
@@ -330,8 +336,14 @@ def _time_regions(tokens, height, width, budget, chunking):
 def _out_of_memory(error):
     if isinstance(error, (torch.cuda.OutOfMemoryError, MemoryError)):
         return True
-    message = str(error).lower()
-    return "out of memory" in message or "cuda_error_out_of_memory" in message
+    if not isinstance(error, RuntimeError):
+        return False
+    message = str(error).strip().lower()
+    return message == "out of memory" or message.startswith((
+        "cuda out of memory", "cuda error: out of memory", "cuda_error_out_of_memory",
+        "hip out of memory", "hip error: out of memory", "mps backend out of memory",
+        "mps out of memory", "defaultcpuallocator: can't allocate memory",
+    )) or "defaultcpuallocator: can't allocate memory" in message
 
 
 class _NodeProgress:
@@ -361,13 +373,14 @@ class _Runtime:
 
     def __init__(self, node_id=None):
         import comfy.model_management as management
-        from comfy_extras.nodes_minimax_h3 import temporal_shape, MiniMaxH3LatentUpscaleWithModel
-        from comfy_extras.nodes_hunyuan import LatentUpscaleModelLoader
-
+        h3_core = _optional_module("comfy_extras.nodes_minimax_h3")
+        hunyuan_core = _optional_module("comfy_extras.nodes_hunyuan")
         self.mm = management
-        self.clock = temporal_shape
-        self.upscale_node = MiniMaxH3LatentUpscaleWithModel
-        self.loader = LatentUpscaleModelLoader
+        self.clock = getattr(h3_core, "temporal_shape", None)
+        self.upscale_node = getattr(h3_core, "MiniMaxH3LatentUpscaleWithModel", None)
+        self.loader = getattr(hunyuan_core, "LatentUpscaleModelLoader", None)
+        if not (callable(self.clock) and self.upscale_node is not None and self.loader is not None):
+            raise RuntimeError("Update ComfyUI: this SOLRICKS node requires the built-in H3 latent upscaler.")
         self.progress = _NodeProgress(self.check_cancel, node_id)
         self._notices = set()
         self._refine_done = 0
@@ -584,20 +597,84 @@ class _LoraCache:
             return _first(result)
 
 
+def _attention_hooks(model):
+    """Snapshot detectable attention replacements, not a proof of dense execution.
+
+    ComfyUI clones list/dict containers but keeps the installed hook objects.
+    Track both native sparse callbacks and replacements so a downstream patch
+    cannot silently overwrite a known upstream attention path.
+    """
+    options = model.model_options.get("transformer_options", {})
+    hooks = {}
+    marker = options.get("_gb10_attn_v1")
+    if marker is not None:
+        hooks["GB10-Attn"] = (marker.get("version"), marker.get("profile"), marker.get("tau"))
+    for key in ("optimized_attention_override", "chunked_attention_override"):
+        if options.get(key) is not None:
+            hooks[key] = id(options[key])
+    for name, replacements in options.get("patches_replace", {}).items():
+        for block, hook in replacements.items():
+            if name in ("attn1", "attn2") or (
+                    name == "dit" and isinstance(block, tuple) and block and block[0] == "double_block"):
+                hooks[(name, block)] = id(hook)
+    for event, callbacks in getattr(model, "callbacks", {}).items():
+        sparse = callbacks.get("block_sparse_attention", ())
+        if sparse:
+            hooks[("block_sparse_attention", event)] = tuple(map(id, sparse))
+    return hooks
+
+
+def _attention_label(model):
+    marker = model.model_options.get("transformer_options", {}).get("_gb10_attn_v1")
+    if marker is not None:
+        return f"GB10-Attn (profile={marker.get('profile')}, tau={marker.get('tau')})"
+    return "existing attention hooks"
+
+
+def _compatible_call(function, *args, **kwargs):
+    """Check API shape before calling; never swallow TypeError inside a patch."""
+    if not callable(function):
+        return False
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return True  # No inspectable signature: call and surface execution errors.
+    try:
+        signature.bind(*args, **kwargs)
+    except TypeError:
+        return False
+    return True
+
+
+def _optional_module(name):
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as error:
+        # Only the requested module (or its parent package) may be absent.
+        # Broken dependencies inside an installed module must surface.
+        if error.name and (name == error.name or name.startswith(error.name + ".")):
+            return None
+        raise
+
+
 def _prepare_model(model, filename, strength, attention, runtime=None, lora_cache=None):
     import nodes
 
     if runtime is not None:
         runtime.check_cancel()
+    upstream = _attention_hooks(model)
     refined = model.clone()
-    if filename and filename != "None":
+    if filename and filename != "None" and strength != 0:
         if lora_cache is None:
-            refined = nodes.LoraLoaderModelOnly().load_lora_model_only(refined, filename, strength)[0]
+            refined = _first(nodes.LoraLoaderModelOnly().load_lora_model_only(refined, filename, strength))
         else:
             refined = lora_cache.apply(refined, filename, strength)
+    if upstream and _attention_hooks(refined) != upstream:
+        raise RuntimeError("H3 model/LoRA clone changed existing attention hooks. Connect an unpatched MODEL.")
     if runtime is not None:
         runtime.check_cancel()
-    # Use optional registered patches through their public node API when present.
+    # Keep the existing optional patches and their defaults. Avoid an attention
+    # replacement when another attention path is already present.
     optional = (
         ("H3AdaLNLoRAFix", {"mode": "port"}),
         ("MiniMaxLowVRAMAttention", {"head_chunks": 4}),
@@ -607,60 +684,101 @@ def _prepare_model(model, filename, strength, attention, runtime=None, lora_cach
         if runtime is not None:
             runtime.check_cancel()
         implementation = nodes.NODE_CLASS_MAPPINGS.get(name)
-        if implementation is not None:
-            try:
-                refined = _first(implementation.execute(model=refined, **arguments))
-            except (AttributeError, TypeError) as error:
-                log.debug("Optional %s patch skipped: %s", name, error)
-    dense_model = refined
-    applied_attention = "dense"
-    if attention == "sparse":
-        try:
-            from comfy_extras.nodes_sparse_attention import apply_block_sparse_attention, parse_block_list
-            refined = apply_block_sparse_attention(
-                refined, tau=1.3, topk_ratio=0.0, vsa=False, start_percent=0.0,
-                end_percent=1.0, min_tokens=8192, dense_blocks=parse_block_list(""),
-                sink_conditioning="exact_kv_and_rows", extra_tokens=256, verbose=False)
-            applied_attention = "sparse"
-        except (ImportError, AttributeError, TypeError, NotImplementedError, RuntimeError) as error:
-            if _out_of_memory(error):
-                raise
-            if runtime is not None:
-                runtime.check_cancel()
-                runtime.notice("sparse", "Sparse attention unavailable; using dense.")
-            log.debug("Sparse attention setup failed: %s", error)
+        if implementation is None:
+            continue
+        before = _attention_hooks(refined)
+        if name == "MiniMaxLowVRAMAttention" and before:
+            log.info("%s Optional patch skipped: %s (existing attention hooks).", _LOG, name)
+            continue
+        execute = getattr(implementation, "execute", None)
+        if not _compatible_call(execute, model=refined, **arguments):
+            log.warning("%s Optional patch skipped: %s (incompatible API).", _LOG, name)
+            continue
+        candidate = _first(execute(model=refined, **arguments))
+        if before and _attention_hooks(candidate) != before:
+            raise RuntimeError(f"H3 optional patch {name} changed existing attention hooks. "
+                               "Disable the conflicting patch or connect an unpatched MODEL.")
+        refined = candidate
+        log.info("%s Optional patch applied: %s.", _LOG, name)
+
+    if _attention_hooks(refined):
+        label = _attention_label(refined)
+        log.info("%s Attention: preserving %s; no additional sparse patch or dense retry.", _LOG, label)
+        return refined, "existing", None
+
+    if attention != "sparse":
+        log.info("%s Attention: using the original attention path.", _LOG)
+        return refined, "baseline", None
+
+    kitchen = _optional_module("comfy_kitchen")
+    available = getattr(kitchen, "sol_attn_is_available", None)
+    core = _optional_module("comfy_extras.nodes_sparse_attention") if callable(available) else None
+    apply_sparse = getattr(core, "apply_block_sparse_attention", None)
+    parse_blocks = getattr(core, "parse_block_list", None)
+    if not all(callable(fn) for fn in (apply_sparse, parse_blocks, available)):
+        log.warning("%s Native sparse API unavailable; using the original attention path.", _LOG)
+        return refined, "baseline", None
+    if runtime is not None:
+        device = runtime.mm.get_torch_device()
+        if not _compatible_call(available, device) or not available(device):
+            log.warning("%s Native sparse kernel unavailable on %s; using the original attention path.", _LOG, device)
+            return refined, "baseline", None
+    if not _compatible_call(parse_blocks, ""):
+        log.warning("%s Native sparse block parser incompatible; using the original attention path.", _LOG)
+        return refined, "baseline", None
+    kwargs = dict(tau=1.3, topk_ratio=0.0, vsa=False, start_percent=0.0,
+                  end_percent=1.0, min_tokens=8192, dense_blocks=parse_blocks(""),
+                  sink_conditioning="exact_kv_and_rows", extra_tokens=256, verbose=False)
+    if not _compatible_call(apply_sparse, refined, **kwargs):
+        log.warning("%s Native sparse API incompatible; using the original attention path.", _LOG)
+        return refined, "baseline", None
+
+    # Keep the pre-sparse baseline separate even if an implementation mutates its input.
+    baseline = refined
+    try:
+        refined = apply_sparse(baseline.clone(), **kwargs)
+    except RuntimeError as error:
+        if not _sparse_unavailable(error):
+            raise
+        if runtime is not None:
+            runtime.check_cancel()
+        log.warning("%s Native sparse setup unavailable; using the original attention path: %s", _LOG, error)
+        return baseline, "baseline", None
     if runtime is not None:
         runtime.check_cancel()
-    return refined, applied_attention, dense_model
+    log.info("%s Attention: native sparse patch installed (tau=1.3, min_tokens=8192).", _LOG)
+    return refined, "sparse", baseline
 
 
 def _sparse_unavailable(error):
-    """Recognize unavailable sparse backends without hiding OOM/data errors."""
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if _out_of_memory(current):
-            return False
-        message = str(current).lower()
-        marker = any(word in message for word in (
-            "sparse", "sol_attn", "sol-attn", "solattn", "comfy_kitchen"))
-        unsupported = any(word in message for word in (
-            "not available", "unavailable", "not supported", "unsupported", "not implemented",
-            "not installed", "no module", "cannot import", "could not import", "missing",
-            "no kernel", "not compiled", "requires", "unexpected keyword", "no attribute"))
-        if marker and (unsupported or isinstance(current, (ImportError, NotImplementedError))):
+    """Recognize explicit backend/kernel unavailability, not generic model errors."""
+    if not isinstance(error, (RuntimeError, NotImplementedError)) or _out_of_memory(error):
+        return False
+    message = str(error).lower()
+    # Shape, dtype, mask and indexing failures are not an availability signal.
+    if any(word in message for word in ("shape", "dtype", "dimension", "stride", "mask", "index", "assert", "invalid")):
+        return False
+    unavailable = any(word in message for word in (
+        "not available", "unavailable", "not supported", "unsupported", "not implemented",
+        "no kernel", "no native kernel", "no compatible kernel", "no backend",
+        "no compatible backend", "not compiled", "not built"))
+    backend = any(word in message for word in (
+        "kernel", "backend", "device", "architecture", "compute capability", "cuda", "sol_attn", "sol-attn", "solattn"))
+    if not (unavailable and backend):
+        return False
+    trace = error.__traceback__
+    while trace is not None:
+        filename = trace.tb_frame.f_code.co_filename.replace("\\", "/").lower()
+        if any(part in filename for part in (
+                "/comfy_extras/nodes_sparse_attention.py", "/comfy_kitchen/", "/sol_attn/", "/sol_attn.py")):
             return True
-        # Backend exceptions may carry only a generic CUDA support message.
-        trace = current.__traceback__
-        while trace is not None:
-            filename = trace.tb_frame.f_code.co_filename.lower()
-            if unsupported and any(part in filename for part in (
-                    "nodes_sparse_attention", "sol_attn", "sol-attn", "comfy_kitchen")):
-                return True
-            trace = trace.tb_next
-        current = current.__cause__ or current.__context__
+        trace = trace.tb_next
     return False
+
+
+def _can_retry_without_local_sparse(attention_note, baseline, error):
+    return (attention_note == "sparse" and baseline is not None
+            and not _attention_hooks(baseline) and _sparse_unavailable(error))
 
 
 class _Refinement:
@@ -873,19 +991,20 @@ class SolricksMiniMaxH3Upscaler:
         tiling = bool(controls.get("enable spatial tiling", True))
         with _QuietModelLogs():
             return self._execute(
-                model, vae, images, upscale_model, megapixels, _DENOISE, lora,
+                model, vae, images, upscale_model, megapixels, _LORA_STRENGTH, lora,
                 _TILE_TOKENS, _SAMPLER, redraw_seed=_SEED, attention=_ATTENTION,
                 chunk_join=_CHUNK_JOIN, chunking=chunking, tiling=tiling,
                 redraw_start=_REDRAW_START, redraw_steps=str(_REDRAW_STEPS),
                 conditioning=conditioning, audio=audio, fps=fps, audio_vae=audio_vae,
-                node_id=unique_id, preserve_source_detail=bool(controls.get("preserve source detail", True)))
+                node_id=unique_id, preserve_source_detail=bool(controls.get("preserve source detail", True)),
+                enable_refinement=_ENABLE_REFINEMENT)
 
     @torch.inference_mode()
-    def _execute(self, model, vae, images, upscale_model, megapixels, denoise, lora,
+    def _execute(self, model, vae, images, upscale_model, megapixels, lora_strength, lora,
             tile_tokens, sampler_name, redraw_seed=42, attention="sparse",
             chunk_join="stepped", chunking=True, tiling=True, redraw_start=0.6,
             redraw_steps="2", audio=None, audio_vae=None, conditioning=None, fps=None,
-            node_id=None, preserve_source_detail=False):
+            node_id=None, preserve_source_detail=False, enable_refinement=None):
         import folder_paths
         import comfy.samplers
 
@@ -894,11 +1013,16 @@ class SolricksMiniMaxH3Upscaler:
         if any(size <= 0 for size in images.shape[:3]):
             raise ValueError("The IMAGE batch is empty.")
         source_fps = 24.0 if fps is None else float(fps)
-        numbers = (source_fps, float(megapixels), float(denoise), float(redraw_start))
+        lora_strength = float(lora_strength)
+        # Preserve the old private positional zero-strength bypass unless the caller
+        # explicitly selects refinement. The public node always passes its own flag.
+        if enable_refinement is None:
+            enable_refinement = lora_strength > 0
+        numbers = (source_fps, float(megapixels), lora_strength, float(redraw_start))
         if not all(math.isfinite(value) for value in numbers):
             raise ValueError("FPS and numeric settings must be finite.")
-        if source_fps <= 0 or float(megapixels) <= 0 or not 0 <= float(denoise) <= 1:
-            raise ValueError("FPS and megapixels must be positive; denoise must be between zero and one.")
+        if source_fps <= 0 or float(megapixels) <= 0 or not 0 <= lora_strength <= 1:
+            raise ValueError("FPS and megapixels must be positive; LoRA strength must be between zero and one.")
         if not 0 < float(redraw_start) < 1:
             raise ValueError("redraw_start must be between zero and one, excluding both endpoints.")
         steps = int(str(redraw_steps).split()[0])
@@ -920,12 +1044,9 @@ class SolricksMiniMaxH3Upscaler:
         _model_names()
         if canvas != target:
             folder_paths.get_full_path_or_raise(_MODEL_FOLDER, upscale_model)
-        if float(denoise) > 0 and lora and lora != "None":
+        if enable_refinement and lora_strength > 0 and lora and lora != "None":
             folder_paths.get_full_path_or_raise("loras", lora)
-        try:
-            runtime = _Runtime(node_id)
-        except (ImportError, AttributeError) as error:
-            raise RuntimeError("Update ComfyUI: this SOLRICKS node requires the built-in H3 latent upscaler.") from error
+        runtime = _Runtime(node_id)
         started = time.perf_counter()
         padded, latent_steps, audio_steps = runtime.clock(frame_count)
         protection = "on" if preserve_source_detail else "off"
@@ -943,15 +1064,15 @@ class SolricksMiniMaxH3Upscaler:
             if encoded.ndim != 5 or encoded.shape[:3] != (1, 24, latent_steps):
                 raise ValueError("The video VAE must produce native MiniMax H3 latents [1,24,time,height,width].")
             # Complete VAE work before loading the latent upscaler and DiT.
-            if float(denoise) > 0:
+            if enable_refinement:
                 audio_z, _ = runtime.audio_latent(audio, audio_vae, audio_steps, source_fps)
             runtime.progress.update(25)
             enlarged, _ = runtime.enlarge(encoded, upscale_model, target, bool(chunking))
             del encoded
-            if float(denoise) > 0:
+            if enable_refinement:
                 runtime.check_cancel()
-                refined_model, attention_note, dense_model = _prepare_model(
-                    model, lora, float(denoise), attention, runtime=runtime,
+                refined_model, attention_note, fallback_model = _prepare_model(
+                    model, lora, lora_strength, attention, runtime=runtime,
                     lora_cache=self._lora_cache)
                 runtime.progress.update(45)
                 prompt = _prompt_only(conditioning)
@@ -974,12 +1095,12 @@ class SolricksMiniMaxH3Upscaler:
                             break
                         except Exception as error:
                             runtime.check_cancel()
-                            if attention_note == "sparse" and _sparse_unavailable(error):
-                                runtime.notice("sparse", "Sparse attention unavailable; restarting with dense.")
+                            if _can_retry_without_local_sparse(attention_note, fallback_model, error):
+                                runtime.notice("sparse", "Native sparse unavailable; restarting on the pre-sparse attention path.")
                                 log.debug("Sparse sampling failed: %s", error)
                                 runtime.release(unload=True)
-                                refined_model = dense_model
-                                attention_note = "dense (sparse unavailable)"
+                                refined_model = fallback_model
+                                attention_note = "baseline"
                                 refiner = make_refiner()
                                 continue
                             if not _out_of_memory(error):
@@ -992,7 +1113,7 @@ class SolricksMiniMaxH3Upscaler:
                             runtime.notice("refine_memory", "VRAM limit reached; retrying with smaller windows.")
                             runtime.release(unload=True)
                 finally:
-                    del refiner, refined_model, dense_model, audio_z
+                    del refiner, refined_model, fallback_model, audio_z
                     runtime.release()
             runtime.check_cancel()
             result = _decode_frames(runtime, vae, enlarged, frame_count,
