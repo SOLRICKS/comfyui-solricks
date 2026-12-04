@@ -75,13 +75,13 @@ Required connections: **model**, **vae**, **images**. Optional: **conditioning**
 | `enable spatial tiling` | Allow overlapping spatial tiles for larger frames. |
 | `preserve source detail` | Retain source-grid texture and tone while keeping finer H3 detail. At matching dimensions, returns the source RGB directly. |
 
-Refinement is enabled by default, with two Euler steps, seed 42, LoRA strength 0.8 and redraw start 0.6. Native sparse attention is preferred when no existing attention replacements are detected. Existing GB10-Attn profiles and detected upstream attention hooks are preserved; they are not patched again or treated as a dense fallback. If this node's own sparse patch is unavailable, it can retry using its pre-patch attention path. Recognized OOMs retry smaller windows.
+Refinement uses two Euler steps, seed 42, LoRA strength 0.8, and a redraw start of 0.6. Native sparse attention is preferred, while existing GB10-Attn profiles and detected upstream attention patches are preserved. Supported memory errors trigger retries with smaller windows.
 
-Optional H3 compatibility and memory patches are logged when applied. The low-VRAM attention patch is skipped when existing attention hooks are detected. Incompatible optional APIs are reported; unexpected execution errors propagate instead of silently changing the attention path.
+Optional compatibility and memory patches are logged when applied. Conflicting attention patches are skipped, and unexpected errors are propagated.
 
-The node provides a green progress bar and cancellation checks between processing batches, model calls and sampler steps. An active GPU/VAE call must return before cancellation can be handled. Routine console messages are deduplicated; warnings and errors remain visible.
+The node supports progress reporting and cancellation between processing stages.
 
-Temporal chunking and spatial tiling limit per-pass model work. The full source and output IMAGE batches still occupy system RAM. The INT8 refiner has measured per-matrix relative error of 8.24% median and 28.41% maximum; these are numerical errors rather than visual-quality percentages. INT8 storage is approximately half the BF16 file size and is lossy; identical visual quality, faster inference and lower runtime VRAM are not guaranteed.
+Temporal chunking and spatial tiling reduce per-pass memory requirements. Source and output frame batches remain in system RAM.
 
 ---
 
