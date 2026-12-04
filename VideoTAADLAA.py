@@ -1,6 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 SOLRICKS
 # Video TAA + DLAA Inference
-# v0.2.2
-# SOLRICKS
 # AI-assisted
 
 
@@ -20,7 +20,7 @@ import torch.nn.functional as F
 from safetensors import SafetensorError
 from safetensors.torch import load_file
 
-try:
+if __package__:
     from .config import INTERNAL_TUNING, NODE_DEFAULTS
     from .model import DLAANet
     from .presets import (
@@ -34,7 +34,8 @@ try:
     )
     from .taa import TAAState
     from .utils import LUMA_WEIGHTS, clamp01
-except ImportError:
+else:
+    # Support direct imports in standalone validation scripts.
     from config import INTERNAL_TUNING, NODE_DEFAULTS
     from model import DLAANet
     from presets import (
@@ -52,16 +53,21 @@ except ImportError:
 try:
     import comfy.model_management as mm
     import comfy.model_patcher as model_patcher
-except ImportError:
+except ModuleNotFoundError as error:
+    if error.name != "comfy":
+        raise
     mm = None
     model_patcher = None
 
 try:
     from comfy.utils import ProgressBar
-except ImportError:
+except ModuleNotFoundError as error:
+    if error.name != "comfy":
+        raise
     ProgressBar = None
 
 
+__version__ = "0.2.2"
 log = logging.getLogger("VideoTAADLAA")
 
 
@@ -525,7 +531,7 @@ class VideoTAADLAA:
     def INPUT_TYPES(cls) -> dict[str, Any]:
         return {
             "required": {
-                "images": ("IMAGE",),
+                "images": ("IMAGE", {"tooltip": "Input image or ordered video frames. Output keeps the input spatial resolution."}),
                 "preset": (
                     [
                         "Auto",
@@ -533,6 +539,7 @@ class VideoTAADLAA:
                         "Balanced",
                         "High Detail",
                     ],
+                    {"tooltip": "Auto adapts to scene motion; Performance favors speed; Balanced is general-purpose; High Detail prioritizes fine edges and texture."},
                 ),
                 "dlaa_intensity": (
                     "FLOAT",
@@ -541,6 +548,7 @@ class VideoTAADLAA:
                         "min": 0.00,
                         "max": 2.00,
                         "step": 0.05,
+                        "tooltip": "Overall anti-aliasing and detail-processing strength. 0 bypasses processing.",
                     },
                 ),
                 "texture_intensity": (
@@ -550,6 +558,7 @@ class VideoTAADLAA:
                         "min": 0.00,
                         "max": 2.00,
                         "step": 0.05,
+                        "tooltip": "Strength of the optional learned texture pass. 0 disables it; requires DLAATexture weights and an enabled preset.",
                     },
                 ),
                 "motion_stability": (
@@ -559,6 +568,7 @@ class VideoTAADLAA:
                         "min": 0.50,
                         "max": 2.00,
                         "step": 0.05,
+                        "tooltip": "Higher values suppress more detail and texture enhancement in moving regions to help reduce shimmer.",
                     },
                 ),
             },
@@ -568,6 +578,10 @@ class VideoTAADLAA:
     RETURN_TYPES = ("IMAGE",)
     FUNCTION = "execute"
     CATEGORY = "CustomPostProcess"
+    DESCRIPTION = (
+        "Motion-aware temporal anti-aliasing and learned spatial refinement for images "
+        "and video frames. Preserves input resolution; no NVIDIA DLAA/DLSS SDK required."
+    )
 
     def _net(self, device: torch.device) -> ManagedModel:
         key = str(device)
@@ -2276,7 +2290,10 @@ class VideoTAADLAAChunks(VideoTAADLAA):
     @classmethod
     def INPUT_TYPES(cls) -> dict[str, Any]:
         inputs = super().INPUT_TYPES()
-        inputs["optional"]["previous_state"] = ("SOLRICKS_DLAA_STATE",)
+        inputs["optional"]["previous_state"] = (
+            "SOLRICKS_DLAA_STATE",
+            {"tooltip": "Connect the state from the preceding chunk of the same clip. Leave disconnected for a new clip."},
+        )
         return inputs
 
     def process_chunk(
