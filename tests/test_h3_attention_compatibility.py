@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -263,6 +264,8 @@ class AttentionTests(unittest.TestCase):
                 outcome = next(results)
                 if isinstance(outcome, BaseException):
                     raise outcome
+                if callable(outcome):
+                    outcome()
                 return source, 1, 1
 
         self.execution_models = models
@@ -302,6 +305,18 @@ class AttentionTests(unittest.TestCase):
         self.execute_with_fake_runtime(Model(), 0.8, True, [error, None])
         self.assertEqual(self.execution_budgets, [16384, 8192])
         self.assertEqual(len(self.execution_models), 1)
+
+    def test_refinement_failed_tensor_released_before_retry(self):
+        refs = []
+        def fail():
+            temporary = h3.torch.zeros(1)
+            refs.append(weakref.ref(temporary))
+            raise h3.torch.cuda.OutOfMemoryError("synthetic allocation")
+        def check_retry():
+            self.assertIsNone(sys.exc_info()[0])
+            self.assertIsNone(refs[0]())
+        self.execute_with_fake_runtime(Model(), 0.8, True, [fail, check_retry])
+        self.assertEqual(self.execution_budgets, [16384, 8192])
 
     def test_gb10_unavailable_respects_strict(self):
         self.kitchen.sol_attn_is_available.return_value = False
