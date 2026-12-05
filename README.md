@@ -22,10 +22,10 @@ Search for **SOLRICKS** in ComfyUI Manager, or clone this repository into `Comfy
 
 Detect and repair facial identity drift in AI-generated videos. Compatible with T2V and I2V workflows across video models.
 
-- **Scan** — Detect facial identity inconsistencies.
-- **Auto Repair** — Repair confirmed 1–4 frame defects using optical flow.
-- **Auto Extract** — Extract the longest detected interval for external editing.
-- **Extract / Apply** — Manually select and process frame ranges.
+- **Auto Repair** (default) repairs confirmed 1–4 frame defects using optical flow.
+- **Scan** reports facial identity inconsistencies and passes through the original frames.
+
+Existing workflows that use the original five-mode node can still load it as **Shot Repair (Legacy V3)**.
 
 YuNet and SFace models are automatically downloaded and verified on first use. Subsequent runs work offline.
 
