@@ -12,7 +12,7 @@ import unittest
 import weakref
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nodes"))
 import MiniMaxH3Upscaler as h3
 import GB10_Attn as gb10
 
