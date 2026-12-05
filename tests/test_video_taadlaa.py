@@ -20,9 +20,9 @@ from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_taadlaa import make_video_pair, reference_scores, render_pattern
-from taadlaa_validation_support import load_standalone, select_device
+from taadlaa_validation_support import load_standalone, resolve_node_dir, select_device
 
-NODE_DIR = Path(__file__).resolve().parents[1]
+NODE_DIR = resolve_node_dir(Path(__file__).resolve().parents[1])
 
 
 def setUpModule():
@@ -889,6 +889,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, add_help=False)
     parser.add_argument("--node-dir", type=Path, default=NODE_DIR)
     args, rest = parser.parse_known_args()
-    NODE_DIR = args.node_dir.resolve()
+    NODE_DIR = resolve_node_dir(args.node_dir)
     logging.basicConfig(level=logging.ERROR)
     unittest.main(argv=[sys.argv[0], *rest], verbosity=2)
