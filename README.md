@@ -146,20 +146,6 @@ Both models keep the original image resolution and are not ESRGAN models.
 
 https://github.com/user-attachments/assets/9772e56f-6c9f-4dc0-a8c9-03701fb25102
 
-<br>
-
-<table align="center">
-  <tr>
-	<td align="center"><strong></strong></td>
-	<td align="center"><strong></strong></td>
-	<td align="center"><strong></strong></td>
-  </tr>
-  <tr>
-    <td width="100%"><video src="https://github.com/user-attachments/assets/ddf7c74b-289d-48a7-ab43-47558aa9deab" width="100%" controls autoplay muted loop>
-  </video></td>
-  </tr>
-</table>
-
 ---
 
 ## How to use
