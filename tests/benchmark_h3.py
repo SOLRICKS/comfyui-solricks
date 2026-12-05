@@ -181,7 +181,7 @@ def _initialize_comfy(args):
     # Load this specific node without shadowing ComfyUI's utils namespace
     # with the custom-node package's utils.py.
     spec = importlib.util.spec_from_file_location("solricks_h3_benchmark_node",
-                    Path(__file__).resolve().parents[1] / "MiniMaxH3Upscaler.py")
+                    Path(__file__).resolve().parents[1] / "nodes" / "MiniMaxH3Upscaler.py")
     h3 = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = h3
     spec.loader.exec_module(h3)

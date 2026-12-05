@@ -11,10 +11,16 @@ from unittest.mock import patch
 import torch
 
 
-def load_standalone(directory, tag):
+def resolve_node_dir(directory):
     root = Path(directory).resolve()
-    if not (root / "VideoTAADLAA.py").is_file():
-        raise FileNotFoundError(f"Missing {root / 'VideoTAADLAA.py'}")
+    for path in (root / "nodes", root):
+        if (path / "VideoTAADLAA.py").is_file():
+            return path
+    raise FileNotFoundError(f"Missing VideoTAADLAA.py under {root}")
+
+
+def load_standalone(directory, tag):
+    root = resolve_node_dir(directory)
     # Avoid importing unrelated custom nodes from the package's __init__.py.
     package_name = f"_solricks_validation_{tag}"
     package = types.ModuleType(package_name)
@@ -22,24 +28,15 @@ def load_standalone(directory, tag):
     sys.modules[package_name] = package
     # Use the node's own standalone fallback even in a ComfyUI Python install.
     # Do not initialize the ComfyUI server or select its VRAM policy.
-    missing = object()
-    comfy_keys = (
-        "comfy",
-        "comfy.model_management",
-        "comfy.model_patcher",
-        "comfy.utils",
-    )
-    previous = {key: sys.modules.get(key, missing) for key in comfy_keys}
-    try:
-        for key in comfy_keys:
-            sys.modules[key] = None
+    original_import = __import__
+
+    def standalone_import(name, *args, **kwargs):
+        if name == "comfy" or name.startswith("comfy."):
+            raise ModuleNotFoundError("No module named 'comfy'", name="comfy")
+        return original_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", new=standalone_import):
         return importlib.import_module(f"{package_name}.VideoTAADLAA")
-    finally:
-        for key, value in previous.items():
-            if value is missing:
-                sys.modules.pop(key, None)
-            else:
-                sys.modules[key] = value
 
 
 @contextmanager
