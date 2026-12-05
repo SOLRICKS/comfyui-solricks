@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from taadlaa_validation_support import load_standalone, select_device, sha256
+from taadlaa_validation_support import load_standalone, resolve_node_dir, select_device, sha256
 
 PRESETS = ("Performance", "Balanced", "High Detail", "Auto")
 LUMA = torch.tensor((0.2126, 0.7152, 0.0722), dtype=torch.float64)
@@ -241,6 +241,7 @@ def measure(node, images, preset, intensity, device, warmups, repeats):
 
 
 def fingerprints(root):
+    root = resolve_node_dir(root)
     paths = [
         root / name
         for name in (

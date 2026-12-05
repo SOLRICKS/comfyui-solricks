@@ -6,7 +6,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 
 
 try:
-    from .VideoTAADLAA import (
+    from .nodes.VideoTAADLAA import (
         NODE_CLASS_MAPPINGS as TAA_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as TAA_NAMES,
     )
@@ -20,7 +20,7 @@ except Exception as e:
 
 
 try:
-    from .VideoDetailRefiner import (
+    from .nodes.VideoDetailRefiner import (
         NODE_CLASS_MAPPINGS as DETAIL_REFINER_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as DETAIL_REFINER_NAMES,
     )
@@ -33,7 +33,7 @@ except Exception as e:
 
 
 try:
-    from .VideoCinematicFX import (
+    from .nodes.VideoCinematicFX import (
         NODE_CLASS_MAPPINGS as CINEMATIC_FX_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as CINEMATIC_FX_NAMES,
     )
@@ -46,7 +46,7 @@ except Exception as e:
 
 
 try:
-    from .MiniMaxH3Upscaler import (
+    from .nodes.MiniMaxH3Upscaler import (
         NODE_CLASS_MAPPINGS as H3_UPSCALER_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as H3_UPSCALER_NAMES,
     )
@@ -59,7 +59,7 @@ except Exception as e:
 
 
 try:
-    from .GB10_Attn import (
+    from .nodes.GB10_Attn import (
         NODE_CLASS_MAPPINGS as GB10_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as GB10_NAMES,
     )
@@ -72,7 +72,7 @@ except Exception as e:
 
 
 try:
-    from .SafetyChecker import (
+    from .nodes.SafetyChecker import (
         NODE_CLASS_MAPPINGS as SAFETY_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as SAFETY_NAMES,
     )
@@ -88,7 +88,7 @@ except Exception as e:
 
 
 try:
-    from .ShotRepair import (
+    from .nodes.ShotRepair import (
         NODE_CLASS_MAPPINGS as SHOT_REPAIR_MAPPINGS,
         NODE_DISPLAY_NAME_MAPPINGS as SHOT_REPAIR_NAMES,
     )
@@ -98,6 +98,6 @@ try:
 
 except Exception as e:
     print(f"[SOLRICKS] Shot Repair failed to load: {type(e).__name__}: {e}")
-    
+
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
