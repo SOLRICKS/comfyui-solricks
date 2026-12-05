@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nodes"))
 import MiniMaxH3Upscaler as h3
 import benchmark_h3 as bench
 
