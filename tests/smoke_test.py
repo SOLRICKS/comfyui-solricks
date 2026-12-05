@@ -1,5 +1,6 @@
 from pathlib import Path
 import importlib.util
+from importlib import import_module
 import sys
 
 import torch
@@ -34,9 +35,10 @@ def main():
     assert "VideoTAADLAA" in package.NODE_CLASS_MAPPINGS
     assert "VideoTAADLAA" in package.NODE_DISPLAY_NAME_MAPPINGS
 
-    from VideoTAADLAA import VideoTAADLAA
-    from model import DLAANet
-    from utils import clamp01
+    taa = import_module(f"{package.__name__}.nodes.VideoTAADLAA")
+    VideoTAADLAA = taa.VideoTAADLAA
+    DLAANet = taa.DLAANet
+    clamp01 = taa.clamp01
 
     node = VideoTAADLAA()
 
