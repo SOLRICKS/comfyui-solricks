@@ -5,7 +5,7 @@
 From the `comfyui-solricks` repository root, using the existing ComfyUI Python environment:
 
 ```powershell
-& "D:\ComfyUI_windows_portable\python_embeded\python.exe" -m unittest discover -s tests -p "test_h3*.py" -v
+python -m unittest discover -s tests -p "test_h3*.py" -v
 ```
 
 These tests require PyTorch, NumPy, Pillow and OpenCV, but no GPU, model files or running ComfyUI server. The synthetic VAE and sampler validate geometry, deterministic noise indexing, overlap normalization, frame order, recovery and exception cleanup. They do not establish visual equivalence for a real diffusion model.
@@ -17,17 +17,17 @@ Run in a separate process, preferably after stopping the ComfyUI server to avoid
 Use the same model files, prompt, source video, target resolution and ComfyUI/PyTorch versions for comparisons. For example, from the repository root in PowerShell, replace the model, VAE, LoRA and source video filenames with the installed ones:
 
 ```powershell
-$python = "D:\ComfyUI_windows_portable\python_embeded\python.exe"
+$python = "python"
 & $python tests/benchmark_h3.py `
-  --comfy-dir "D:\ComfyUI_windows_portable\ComfyUI" `
-  --video "D:\Videos\source.mp4" `
+  --comfy-dir "path/to/ComfyUI" `
+  --video "path/to/source.mp4" `
   --model "YOUR_H3_FL2VA_MODEL.safetensors" `
   --vae "YOUR_H3_VIDEO_VAE.safetensors" `
   --lora "h3_upscale_refiner_bf16.safetensors" `
   --megapixels 2.0 --frames 120 `
   --budgets 49152 32768 16384 8192 4096 0 `
   --comfy-arg=--normalvram --skip-lpips `
-  --output h3_benchmark_3090.json
+  --output h3_benchmark.json
 ```
 
 `0` selects the adaptive budget. The first successful trial is the comparison reference, not a ground-truth video. For GB10 or other larger GPUs, a 65536-token reference trial can be added. If an OOM retry lowers a requested budget, the JSON records both the requested and effective values. Choose a long enough clip to exercise temporal and spatial partitioning. `--frames 0` processes the whole clip. Use `--repeats 2` or more to evaluate run-to-run variance. The default latent upscaler filename is `minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors`; override it with `--upscale-model` if needed. The standard `extra_model_paths.yaml` is read automatically; `--extra-model-paths` accepts additional configuration files. Optional `--text-encoder` and `--prompt` enable native H3 text conditioning. `--no-source-detail` allows a separate experiment on raw H3 output; source-detail protection is on by default.
