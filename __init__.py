@@ -100,4 +100,17 @@ except Exception as e:
     print(f"[SOLRICKS] Shot Repair failed to load: {type(e).__name__}: {e}")
 
 
+try:
+    from .nodes.GPUOptimizer import (
+        NODE_CLASS_MAPPINGS as GPU_OPTIMIZER_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as GPU_OPTIMIZER_NAMES,
+    )
+
+    NODE_CLASS_MAPPINGS.update(GPU_OPTIMIZER_MAPPINGS)
+    NODE_DISPLAY_NAME_MAPPINGS.update(GPU_OPTIMIZER_NAMES)
+
+except Exception as e:
+    print(f"[SOLRICKS] GPU Optimizer failed to load: {type(e).__name__}: {e}")
+
+
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
