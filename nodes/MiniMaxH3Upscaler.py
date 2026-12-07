@@ -1,97 +1,18 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 SOLRICKS
 # MiniMax H3 Upscaler
+
 """MiniMax H3 Upscaler by SOLRICKS, version 0.2.7.
 
-This is a new implementation of the SOLRICKS node. It does not bundle code
-from another custom-node project. ComfyUI's own H3 loader, latent upscaler,
-BasicGuider and sampler APIs supply the model implementations at runtime.
-The file is distributed under comfyui-solricks' existing MIT license.
+Video upscaling and refinement using ComfyUI's native H3 models and samplers.
+Supports temporal chunking, spatial tiling and source detail preservation.
 
-Requirements
-------------
-Use a current ComfyUI with MiniMaxH3LatentUpscaleWithModel and an H3-capable
-LatentUpscaleModelLoader. No additional upscaler custom-node pack is needed.
-Existing model files are reused, without training:
-
-  models/latent_upscale_models/
-      minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors (or bf16)
-  models/loras/h3_upscale_refiner_bf16.safetensors
-  (the original open_h3_regenerate_2k_r256pp_bf16.safetensors is also supported)
-
-Connect an H3 FL2VA MODEL without generation LoRAs, an H3 video VAE, and the
-source IMAGE batch. Source audio, source FPS, H3 audio VAE and text-only H3
-conditioning are optional. Audio output is the exact input AUDIO object,
-or silence matching the number of output frames and the supplied FPS.
-Model weights and ComfyUI keep their own licenses; this file does not
-relicense, redistribute or claim authorship of those dependencies.
-
-Implementation
---------------
-Frames are fitted to H3's 32-pixel grid, padded to its native time layout,
-encoded, enlarged through core, refined through core, decoded, and trimmed.
-With source detail protection enabled, the last step compares each decoded
-frame with the corresponding input in RGB. A float Lanczos down/up pass
-estimates the part of the H3 change already resolved on the input grid.
-Subtracting it keeps the source texture while retaining finer H3 detail.
-This operates on one frame at a time. An exact size match passes through
-the source RGB directly when protection is enabled.
-Refinement uses a seeded clip-wide noise field and normalized overlap-add.
-"stepped" updates overlapping time/space windows together at every sigma;
-"crossfade" refines time windows separately, with joint spatial steps inside
-each window. A smaller token budget is retried after a recognized OOM. The
-initial budget accounts for available memory and estimated offloadable models.
-Decode retries smaller aligned temporal windows if core VAE recovery fails.
-This is a distinct implementation; bit-identical output to other plugins
-is not claimed. There is no auxiliary face-detector/refinement pass.
-
-This IMAGE node holds source and output frame batches in RAM. Chunking
-controls model work, not the storage required by the IMAGE type.
-
-Performance changes keep model precision, sigma schedules, noise seeds,
-window geometry at the same budget, and blend arithmetic unchanged. Different
-window plans can change the output. Sampler/preview setup is
-reused during a run; unused x0 previews are not retained. Host-side zero
-noise and blend workspaces are reused, and decoder context is cropped
-before transfer/casting to avoid extra full-resolution temporary frames.
-Normal stage transitions leave model residency to ComfyUI's memory manager;
-forced model unloading/cache cleanup is reserved for recovery and failed runs.
-Each node instance retains one refiner LoRA loader, invalidated when the file's
-path, modification time or size changes. It does not cache a diffusion model.
-
-Controls
---------
-Choose the upscaler model and refiner LoRA from their selection fields.
-The other widgets are megapixels, enable temporal chunking, enable spatial
-tiling and preserve source detail. The last control defaults to on. Turn
-it off to use the original H3 output, including same-size redraws.
-Internal refinement defaults are listed below the imports.
-Sparse attention is preferred automatically for inputs without detected attention
-replacements. Existing GB10-Attn/core sparse and detectable attention hooks are
-preserved. Only this node's own sparse patch can be retried on its pre-patch
-attention path; an upstream patch cannot be safely removed here. Optional
-registered patches are reported in the log. OOM still follows the smaller-window
-retry path; unrelated errors propagate.
-Only IMAGE and AUDIO are returned. A node-scoped ComfyUI progress bar tracks
-the stages and individual refinement steps; sampler terminal bars are disabled.
-Cancellation is checked between CPU batches, model calls and sampling steps.
-An active GPU kernel/VAE call must return before Python can handle cancellation.
-Console output includes start/end, cancellation, applied patches and important fallbacks.
-Repeated ComfyUI model-management INFO messages are filtered from console
-handlers only while this node runs. The first model message, warnings/errors,
-file logs and messages from other execution contexts remain available.
-
-Installation
-------------
-Install the SOLRICKS pack via ComfyUI Manager or clone the repository into
-ComfyUI/custom_nodes/comfyui-solricks. Install the required H3 model files in
-ComfyUI's model directories and use a current ComfyUI with H3 core support.
-The pack's __init__.py registers this node automatically; no manual edit
-is required. Select the installed upscaler and refiner LoRA in the node.
-See the repository README for model links and example workflows.
-
-Restart ComfyUI and search for MiniMax H3 Upscaler.
+Requires ComfyUI with MiniMax H3 support, an H3 latent upscaler and a refiner LoRA.
+Model weights and external dependencies retain their respective licenses.
+See README for installation and model requirements.
 """
+
+
 from __future__ import annotations
 
 from contextvars import ContextVar
@@ -737,7 +658,7 @@ def _compatible_call(function, *args, **kwargs):
     try:
         signature = inspect.signature(function)
     except (TypeError, ValueError):
-        return True  # No inspectable signature: call and surface execution errors.
+        return True  # Signature unavailable; let the call raise.
     try:
         signature.bind(*args, **kwargs)
     except TypeError:
