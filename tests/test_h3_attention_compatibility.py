@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nodes"))
 import MiniMaxH3Upscaler as h3
 import GB10_Attn as gb10
-
+from h3_test_fixtures.comfy_extras.nodes_sparse_attention import backend_error
 
 class Model:
     def __init__(self):
@@ -37,16 +37,8 @@ def native_patch(model, **kwargs):
         "dit": {("double_block", 0): lambda: None}}
     result.callbacks["prepare"] = {"block_sparse_attention": [lambda: None]}
     return result
-
-
-def backend_error(message, path="/ComfyUI/comfy_extras/nodes_sparse_attention.py"):
-    # Model a genuine backend-originating traceback, not just its message.
-    try:
-        exec(compile("raise RuntimeError(message)", path, "exec"), {"message": message})
-    except RuntimeError as error:
-        return error
-
-
+    
+    
 class AttentionTests(unittest.TestCase):
     def setUp(self):
         self.apply = Mock(side_effect=native_patch)
