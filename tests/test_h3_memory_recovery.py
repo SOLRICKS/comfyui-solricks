@@ -74,7 +74,7 @@ class BudgetTests(unittest.TestCase):
         target, other = model(), model()
         management = SimpleNamespace(loaded_models=lambda: [target, model(target.model), other,
             model(other.model), model(dynamic=True), model(current=cpu), model(offload=gpu), None])
-        self.assertEqual(h3._reclaimable_model_bytes(management, gpu, target, SimpleNamespace(name='RTX 3090')), 3 * GIB)
+        self.assertEqual(h3._reclaimable_model_bytes(management, gpu, target, SimpleNamespace(name='Discrete GPU')), 3 * GIB)
         self.assertEqual(h3._reclaimable_model_bytes(management, gpu, target, SimpleNamespace(name='NVIDIA GB10')), 0)
         self.assertEqual(h3._reclaimable_model_bytes(management, gpu, target, SimpleNamespace(integrated=True)), 0)
 

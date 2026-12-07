@@ -3,7 +3,7 @@ DLAA Model Training Guide
 You can use these tools to train new DLAA models from scratch.
 
 Recommended hardware:
-NVIDIA RTX 3090 or better with 24 GB VRAM.
+CUDA-compatible NVIDIA GPU with at least 24 GB of VRAM recommended.
 
 1. Prepare the dataset
 
