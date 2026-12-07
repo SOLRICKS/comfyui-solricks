@@ -104,6 +104,23 @@ For consecutive batches, use **Video Chunks**. Connect `state` to the next batch
 
 ---
 
+## GPU Optimizer
+
+`Load Diffusion Model → LoRA → GPU Optimizer → Sampler`
+
+GPU compute optimization with automatic kernel fusion, adaptive attention selection, and runtime monitoring.
+
+- **H3 Fusion** — Custom Triton kernel for MiniMax H3 modulation.
+- **Adaptive Attention** — Preserves existing attention overrides.
+- **Dynamic VRAM** — Retains ComfyUI's native memory management.
+- **Runtime Monitoring** — Reports sampling performance and GPU information.
+
+Supports NVIDIA CUDA GPUs, with limited functionality on AMD ROCm. MiniMax H3 modulation fusion is automatically enabled on compatible setups.
+
+Start with **Optimize** and leave `power_headroom_percent` at 0. Use **Monitor** for performance diagnostics.
+
+---
+
 ## GB10-Attn
 
 ![NVIDIA GB10](https://img.shields.io/badge/NVIDIA_GB10-SM121-76B900)
