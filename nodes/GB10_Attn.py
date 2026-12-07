@@ -1,33 +1,17 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 SOLRICKS
 # GB10-Attn
-"""GB10-Attn v0.1.2 (single-file ComfyUI node).
 
-Install the SOLRICKS pack via ComfyUI Manager or clone the repository into
-ComfyUI/custom_nodes, then restart. For standalone use, copy this file to
-ComfyUI/custom_nodes/GB10_Attn.py and restart. Do not install both copies.
+"""GB10-Attn v0.1.2 by SOLRICKS.
 
-This is a model-scoped *dispatcher*, not a new attention kernel. It uses the
-native Sol-Attn kernel in ComfyUI / comfy-kitchen when available. It does not
-copy or vendor third-party CUDA or Triton code. It preserves the existing
-attention backend (e.g. SageAttention or PyTorch SDPA) for ineligible calls.
+Model-scoped sparse attention dispatch using ComfyUI's native Sol-Attn backend.
+Targets NVIDIA GB10 (SM121) with fallback to the existing attention backend.
 
-Hardware target: NVIDIA GB10 (SM121, CUDA / Linux aarch64). A separate option
-permits other NVIDIA devices with compatible native Sol-Attn kernels.
-
-Compatible with models using ComfyUI's generic attention override. For native
-MiniMax H3 models, ComfyUI core's H3-specific sparse attention path is used.
-Other models can use the generic patch where their attention calls support it.
-
-IMPORTANT: Sparse attention is an approximation. Compare outputs to the dense
-reference for identity, text, faces and temporally sensitive content. Do not
-stack with another sparse/attention replacement that shadows this patch.
-
-Requires a recent ComfyUI providing:
-  comfy_extras.nodes_sparse_attention.apply_block_sparse_attention
-  comfy_kitchen.sol_attn_is_available
-and a comfy-kitchen build with a native Sol-Attn kernel for your device.
+Requires a compatible ComfyUI and comfy-kitchen installation.
+Sparse attention is approximate; compare results against dense attention.
+Do not combine with conflicting attention patches.
 """
+
 
 from __future__ import annotations
 

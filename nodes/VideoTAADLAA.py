@@ -1245,7 +1245,8 @@ class VideoTAADLAA:
             net=net,
             previous_features=previous_features,
         )
-        # Apply rejection after the neighborhood filters as well, including the fur pass.
+        
+        # Reapply confidence masking after filtering.
         return torch.lerp(image, filtered, aligned.confidence)
 
     def _apply_dlaa_pipeline(
