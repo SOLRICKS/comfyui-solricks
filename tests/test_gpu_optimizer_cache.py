@@ -70,5 +70,9 @@ class Tests(unittest.TestCase):
         self.assertEqual([optional[x][1]['default'] for x in optional], [0,False,'Adaptive dense','Off'])
         self.assertEqual(g.GPUOptimizer.RETURN_TYPES, ('MODEL','STRING'))
         self.assertEqual(g.GPUOptimizer.RETURN_NAMES, ('model','status'))
+        
+        import inspect
+        parameters = list(inspect.signature(g.GPUOptimizer.patch).parameters)
+        self.assertEqual(parameters, ['self', *required, *optional])
 
 if __name__=='__main__':unittest.main(verbosity=2)
