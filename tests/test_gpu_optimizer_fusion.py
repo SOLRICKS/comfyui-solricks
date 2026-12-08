@@ -125,19 +125,53 @@ class FusionTests(unittest.TestCase):
         self.fusion._launch.assert_not_called()
 
 
-class IntegrationTests(unittest.TestCase):
-    def setUp(self):
-        core=types.ModuleType('comfy.ldm.minimax.model')
-        core.__dict__.update(torch=torch, _mod_scale_shift=native)
-        exec('''class DiTBlock(torch.nn.Module):
+def _mod_row(vecs, row, dtype):
+    return vecs[row].to(dtype)
+
+
+def _mod_scale_shift(h, shift, scale, segments):
+    for a, b, row in segments:
+        h[a:b].mul_(1.0 + _mod_row(scale, row, h.dtype)).add_(_mod_row(shift, row, h.dtype))
+    return h
+
+
+def _mod_gate(x, gate, other, segments):
+    for a, b, row in segments:
+        x[a:b].addcmul_(other[a:b], _mod_row(gate, row, x.dtype))
+    return x
+
+
+class DiTBlock(torch.nn.Module):
+    def norm1(self, x): return x.clone()
+    def norm2(self, x): return x.clone()
+    def adaln_proj(self, t): return t
+    def attn(self, x, **kwargs): return x + 1
+    def mlp(self, x): return x * 0.5
+
     def forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
-        h = _mod_scale_shift(x, t_emb[0], t_emb[1], mod_segments)
-        return attention(h) if attention else h
+        attention = self.attn if attention is None else attention
+        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb)
+        h = _mod_scale_shift(self.norm1(x), shift_msa, scale_msa, mod_segments)
+        x = _mod_gate(x, gate_msa, attention(h, rope_freqs=rope_freqs, transformer_options=transformer_options), mod_segments)
+        h = _mod_scale_shift(self.norm2(x), shift_mlp, scale_mlp, mod_segments)
+        return _mod_gate(x, gate_mlp, self.mlp(h), mod_segments)
+
+
 class MiniMaxH3Model(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.blocks = torch.nn.ModuleList([DiTBlock(), DiTBlock()])
-''',core.__dict__)
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        core = types.ModuleType('comfy.ldm.minimax.model')
+        for fn in (DiTBlock.forward, _mod_scale_shift, _mod_row):
+            old_module = fn.__module__
+            fn.__module__ = core.__name__
+            self.addCleanup(setattr, fn, '__module__', old_module)
+        core.__dict__.update(DiTBlock=DiTBlock, MiniMaxH3Model=MiniMaxH3Model,
+                             _mod_scale_shift=_mod_scale_shift, _mod_row=_mod_row, _mod_gate=_mod_gate)
         self.core=core
         self.root=core.MiniMaxH3Model()
         class Patcher:
@@ -167,17 +201,17 @@ class MiniMaxH3Model(torch.nn.Module):
         self.assertIn('2 blocks',status)
         fusion._launch=Mock(side_effect=reference_kernel)
         x=torch.randn(64,512,dtype=torch.float16)
-        shift,scale=torch.randn(4,512),torch.randn(4,512)
-        segments=[(0,64,1)];attn=Mock(side_effect=lambda h:h+1)
-        fn=self.model.object_patches['diffusion_model.blocks.0.forward']
-        opts=self.model.model_options['transformer_options']
-        with patch.object(g,'_capturing',return_value=False):
-            out=fn(x.clone(),(shift,scale),segments,None,transformer_options=opts,attention=attn)
-            ref=native(x.clone(),shift,scale,segments)+1
-            self.assertTrue(torch.equal(out,ref));self.assertEqual(fusion.calls,1)
-            self.assertTrue(torch.equal(fn(x.clone(),(shift,scale),segments,None,{},attn),ref))
-            self.assertEqual(fusion.calls,1)
-        self.assertEqual(attn.call_count,2)
+        t_emb = tuple(torch.randn(4,512) * 0.2 for _ in range(6))
+        segments = [(0,64,1)]; attn = Mock(side_effect=lambda h, **kw: h+1)
+        fn = self.model.object_patches['diffusion_model.blocks.0.forward']
+        opts = self.model.model_options['transformer_options']
+        ref = self.root.blocks[0](x.clone(), t_emb, segments, None, attention=lambda h, **kw: h+1)
+        with patch.object(g, '_capturing', return_value=False):
+            out = fn(x.clone(), t_emb, segments, None, transformer_options=opts, attention=attn)
+            self.assertTrue(torch.equal(out, ref)); self.assertEqual(fusion.calls, 2)
+            self.assertTrue(torch.equal(fn(x.clone(), t_emb, segments, None, {}, attn), ref))
+            self.assertEqual(fusion.calls, 2)
+        self.assertEqual(attn.call_count, 2)
         self.assertIs(self.root.blocks[0].forward.__func__,self.core.DiTBlock.forward)
 
     def test_external_patch_preserved_and_off(self):
@@ -205,6 +239,23 @@ class MiniMaxH3Model(torch.nn.Module):
             return h
 
         with patch.object(self.core, '_mod_scale_shift', changed):
+            fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+        self.assertIsNone(fusion)
+        self.assertIn('H3 forward changed', status)
+        self.assertFalse(self.model.object_patches)
+
+    def test_changed_forward_body_retains_native(self):
+        def forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
+            return x
+        forward.__module__ = self.core.__name__
+        with patch.object(self.core.DiTBlock, 'forward', forward):
+            fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+        self.assertIsNone(fusion)
+        self.assertIn('H3 forward changed', status)
+        self.assertFalse(self.model.object_patches)
+
+    def test_source_unavailable_retains_native(self):
+        with patch.object(g.inspect, 'getsource', side_effect=OSError('source unavailable')):
             fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
         self.assertIsNone(fusion)
         self.assertIn('H3 forward changed', status)
