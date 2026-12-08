@@ -33,7 +33,6 @@ _COMPILE = "torch.compile"
 _COMPILE_OPTIONS = "torch_compile_kwargs"
 _COMPILE_OWNER = _TAG + ".compiler"
 _FUSION_MARK = "_solricks_h3_fusion"
-_FUSION_MODES = ("Auto", "Off", "H3 modulation")
 _FUSION_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _POWER_LOCK = threading.Lock()
 _POWER_BLOCKED = set()
@@ -784,7 +783,6 @@ class _Attention:
 # Triton is optional; do not load its compiler when the node is imported.
 @functools.lru_cache(maxsize=1)
 def _load_modulation_kernel():
-    global tl
     import triton
     import triton.language as tl
 
@@ -1156,66 +1154,71 @@ class GPUOptimizer:
     CATEGORY = "SOLRICKS/Optimization"
     DESCRIPTION = "Automatic model-specific kernel fusion, GPU kernel selection and sampler monitoring."
 
-    def patch(self, model, mode="Optimize", preview="Disabled", telemetry=False,
-              power_headroom_percent=0, temperature_limit=82, precise_timing=False,
-              attention_backend="Adaptive dense", compile_mode="Off", kernel_fusion="Auto"):
-        if mode not in ("Optimize", "Monitor", "Off") or preview not in _PREVIEWS:
+    def patch(self, model, mode="Optimize", preview="Disabled",
+              power_headroom_percent=0, precise_timing=False,
+              attention_backend="Adaptive dense", compile_mode="Off"):
+        if mode not in ("Optimize", "Monitor") or preview not in _PREVIEWS:
             raise ValueError("Invalid GPU Optimizer mode or preview policy")
-        if (attention_backend not in _ATTENTION or compile_mode not in _COMPILERS
-                or kernel_fusion not in _FUSION_MODES):
+        if attention_backend not in _ATTENTION or compile_mode not in _COMPILERS:
             raise ValueError("Invalid GPU Optimizer compute mode")
-        if (type(power_headroom_percent) is not int or type(temperature_limit) is not int
-                or not 0 <= power_headroom_percent <= 10 or not 60 <= temperature_limit <= 82):
+        if type(power_headroom_percent) is not int or not 0 <= power_headroom_percent <= 10:
             raise ValueError("Invalid GPU Optimizer power settings")
+
         try:
             from comfy.patcher_extension import WrappersMP
             sampler_kind, apply_kind = WrappersMP.SAMPLER_SAMPLE, WrappersMP.APPLY_MODEL
         except (ImportError, AttributeError):
             return model, "GPU Optimizer: ComfyUI wrapper API unavailable"
+
         if not all(callable(getattr(model, name, None)) for name in (
                 "clone", "get_wrappers", "add_wrapper_with_key", "remove_wrappers_with_key")):
             return model, "GPU Optimizer: unsupported model patcher"
-        if mode != "Off":
-            device = _device(model)
-            if device is None or _multi_gpu(model):
-                reason = "no CUDA/HIP device" if device is None else "multi-GPU model retained"
-                owned = (model.get_wrappers(sampler_kind, _TAG)
-                         or isinstance(model.model_options.get("transformer_options", {}).get(_OVERRIDE), _Attention)
-                         or _COMPILE_OWNER in model.model_options
-                         or any(_owned_fusion(v) for v in getattr(model, "object_patches", {}).values()))
-                if owned:
-                    model = model.clone()
-                    _clear_owned(model, sampler_kind, apply_kind)
-                return model, f"GPU Optimizer: {reason}"
+
+        device = _device(model)
+        if device is None or _multi_gpu(model):
+            reason = "no CUDA/HIP device" if device is None else "multi-GPU model retained"
+            owned = (model.get_wrappers(sampler_kind, _TAG)
+                     or isinstance(model.model_options.get("transformer_options", {}).get(_OVERRIDE), _Attention)
+                     or _COMPILE_OWNER in model.model_options
+                     or any(_owned_fusion(v) for v in getattr(model, "object_patches", {}).values()))
+            if owned:
+                model = model.clone()
+                _clear_owned(model, sampler_kind, apply_kind)
+            return model, f"GPU Optimizer: {reason}"
+
         cloned = model.clone()
         _clear_owned(cloned, sampler_kind, apply_kind)
-        if mode == "Off":
-            return cloned, "GPU Optimizer: Off"
-        cfg = _Settings(mode, preview, mode == "Monitor" or bool(telemetry), int(power_headroom_percent),
-                        int(temperature_limit), bool(precise_timing))
+
+        cfg = _Settings(mode, preview, mode == "Monitor", power_headroom_percent,
+                        82, bool(precise_timing))
+
         fusion, fusion_status = None, "fusion=off"
         attention_status, compile_status = "attention=existing", "compile=off"
+
         if _is_hip():
-            if mode == "Optimize" and kernel_fusion != "Off":
+            if mode == "Optimize":
                 fusion_status = "fusion=skipped; ROCm"
             attention_status = "attention=existing; ROCm"
             if compile_mode != "Off":
                 compile_status = "compile=skipped; ROCm"
             if cfg.telemetry or (mode == "Optimize" and power_headroom_percent):
                 log.info("[GPU Optimizer] NVML settings ignored on ROCm")
+
         elif mode == "Optimize":
             compile_status = _compile_setup(cloned, compile_mode, apply_kind) if compile_mode != "Off" else "compile=off"
             compiled = (_COMPILE_OPTIONS in cloned.model_options
                         or bool(cloned.get_wrappers(apply_kind, _COMPILE)))
+
             if compiled and attention_backend == "Adaptive dense":
                 attention_status = "attention=existing; adaptive probing disabled during compilation"
             else:
                 attention_status = _attention_setup(cloned, attention_backend, device)
-            if kernel_fusion != "Off":
-                if compiled:
-                    fusion_status = "fusion=skipped; compile active"
-                else:
-                    fusion, fusion_status = _fusion_setup(cloned, device)
+
+            if compiled:
+                fusion_status = "fusion=skipped; compile active"
+            else:
+                fusion, fusion_status = _fusion_setup(cloned, device)
+
         cloned.add_wrapper_with_key(sampler_kind, _TAG, _Sampler(cfg, device, fusion))
         status = f"{mode} | {_info(device)} | {attention_status}; {compile_status}; {fusion_status}"
         log.info("[GPU Optimizer %s] %s", __version__, status)
