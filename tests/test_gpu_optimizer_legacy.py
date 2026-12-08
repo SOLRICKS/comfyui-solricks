@@ -4,32 +4,56 @@ NODE_DIR = ROOT / "nodes" if (ROOT / "nodes" / "GPUOptimizer.py").is_file() else
 import sys, types, unittest, importlib.util, copy
 from unittest.mock import patch, MagicMock
 import torch
-sys.path.insert(0,str(NODE_DIR))
+sys.path.insert(0, str(NODE_DIR))
 import GPUOptimizer as g
 
 class Model:
     def __init__(self):
-        self.load_device=torch.device('cuda:0'); self.model_options={'transformer_options':{}}
-        self.wrappers={}; self.model=torch.nn.Module(); self.model.diffusion_model=torch.nn.Module()
-        self.model.diffusion_model.blocks=torch.nn.ModuleList([torch.nn.Linear(2,2),torch.nn.Linear(2,2)])
-        self.dynamic=False
-    def clone(self):
-        m=copy.copy(self); m.model_options={**self.model_options,'transformer_options':dict(self.model_options['transformer_options'])}; m.wrappers={k:{n:list(v) for n,v in d.items()} for k,d in self.wrappers.items()}; return m
-    def get_wrappers(self,k,n): return self.wrappers.get(k,{}).get(n,[])
-    def add_wrapper_with_key(self,k,n,fn): self.wrappers.setdefault(k,{}).setdefault(n,[]).append(fn)
-    def remove_wrappers_with_key(self,k,n): self.wrappers.get(k,{}).pop(n,None)
-    def is_dynamic(self): return self.dynamic
-    def get_model_object(self,k): return getattr(self.model,k)
-    def get_additional_models_with_key(self,k): return []
+        self.load_device = torch.device('cuda:0')
+        self.model_options = {'transformer_options': {}}
+        self.wrappers = {}
+        self.model = torch.nn.Module()
+        self.model.diffusion_model = torch.nn.Module()
+        self.model.diffusion_model.blocks = torch.nn.ModuleList([torch.nn.Linear(2, 2), torch.nn.Linear(2, 2)])
+        self.dynamic = False
 
-core=types.ModuleType('comfy.ldm.modules.attention')
-exec('''def attention_basic(q,k,v,heads,**kw): return q.clone()\ndef attention_pytorch(q,k,v,heads,**kw): return q.clone()\ndef attention_flash(q,k,v,heads,**kw): return q+1\ndef attention_sage(q,k,v,heads,**kw): return q+2\ndef get_attn_precision(p,d): return p\n''',core.__dict__)
-core.get_attention_function=lambda k,d=None:{'pytorch':core.attention_pytorch,'flash':core.attention_flash,'sage':core.attention_sage}.get(k,d)
-comfy=types.ModuleType('comfy'); comfy.__path__=[]
-pe=types.ModuleType('comfy.patcher_extension'); pe.WrappersMP=types.SimpleNamespace(SAMPLER_SAMPLE='sample',APPLY_MODEL='apply')
-ldm=types.ModuleType('comfy.ldm'); ldm.__path__=[]
-modules=types.ModuleType('comfy.ldm.modules'); modules.__path__=[]; modules.attention=core
-fake_modules={'comfy':comfy,'comfy.patcher_extension':pe,'comfy.ldm':ldm,'comfy.ldm.modules':modules,'comfy.ldm.modules.attention':core}
+    def clone(self):
+        m = copy.copy(self)
+        m.model_options = {**self.model_options, 'transformer_options': dict(self.model_options['transformer_options'])}
+        m.wrappers = {k: {n: list(v) for n, v in d.items()} for k, d in self.wrappers.items()}
+        return m
+
+    def get_wrappers(self, k, n):
+        return self.wrappers.get(k, {}).get(n, [])
+
+    def add_wrapper_with_key(self, k, n, fn):
+        self.wrappers.setdefault(k, {}).setdefault(n, []).append(fn)
+
+    def remove_wrappers_with_key(self, k, n):
+        self.wrappers.get(k, {}).pop(n, None)
+
+    def is_dynamic(self):
+        return self.dynamic
+
+    def get_model_object(self, k):
+        return getattr(self.model, k)
+
+    def get_additional_models_with_key(self, k):
+        return []
+
+core = types.ModuleType('comfy.ldm.modules.attention')
+exec('def attention_basic(q,k,v,heads,**kw): return q.clone()\ndef attention_pytorch(q,k,v,heads,**kw): return q.clone()\ndef attention_flash(q,k,v,heads,**kw): return q+1\ndef attention_sage(q,k,v,heads,**kw): return q+2\ndef get_attn_precision(p,d): return p\n', core.__dict__)
+core.get_attention_function = lambda k, d=None: {'pytorch': core.attention_pytorch, 'flash': core.attention_flash, 'sage': core.attention_sage}.get(k, d)
+comfy = types.ModuleType('comfy')
+comfy.__path__ = []
+pe = types.ModuleType('comfy.patcher_extension')
+pe.WrappersMP = types.SimpleNamespace(SAMPLER_SAMPLE='sample', APPLY_MODEL='apply')
+ldm = types.ModuleType('comfy.ldm')
+ldm.__path__ = []
+modules = types.ModuleType('comfy.ldm.modules')
+modules.__path__ = []
+modules.attention = core
+fake_modules = {'comfy': comfy, 'comfy.patcher_extension': pe, 'comfy.ldm': ldm, 'comfy.ldm.modules': modules, 'comfy.ldm.modules.attention': core}
 
 def preview_fixture():
     import linecache
@@ -59,12 +83,20 @@ def prepare_callback(pbar, previewer, x0_output_dict):
 
 class GPUOptimizerTests(unittest.TestCase):
     def setUp(self):
-        self.patches=[patch.object(g,"_capturing",return_value=False),patch.dict(sys.modules,fake_modules),patch.object(torch.cuda,'is_available',return_value=True),patch.object(torch.cuda,'get_device_capability',return_value=(8,6)),patch.object(g,'_info',return_value='mock GPU')]
-        for p in self.patches: p.start(); self.addCleanup(p.stop)
-        self.m=Model(); self.node=g.GPUOptimizer(); self.x=torch.ones(1,2,64,dtype=torch.float16)
-    def config(self,**kw): return self.node.patch(self.m,**kw)[0]
+        self.patches = [patch.object(g, '_capturing', return_value=False), patch.dict(sys.modules, fake_modules), patch.object(torch.cuda, 'is_available', return_value=True), patch.object(torch.cuda, 'get_device_capability', return_value=(8, 6)), patch.object(g, '_info', return_value='mock GPU')]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.m = Model()
+        self.node = g.GPUOptimizer()
+        self.x = torch.ones(1, 2, 64, dtype=torch.float16)
+
+    def config(self, **kw):
+        return self.node.patch(self.m, **kw)[0]
+
     def dispatch(self,mode):
-        return g._Attention(core,mode,torch.device('cuda:0'),{k:core.get_attention_function(k) for k in ('pytorch','flash','sage')})
+        return g._Attention(core, mode, torch.device('cuda:0'), {k: core.get_attention_function(k) for k in ('pytorch', 'flash', 'sage')})
+
     def test_auto_fusion_optimize(self):
         fusion = object()
         with patch.object(g, '_fusion_setup', return_value=(fusion, 'fusion=H3 modulation (50 blocks)')) as setup:
@@ -121,13 +153,23 @@ class GPUOptimizerTests(unittest.TestCase):
         self.assertIn('fusion=model unsupported', status)
         self.assertIsNone(model.get_wrappers('sample', g._TAG)[0].fusion)
 
-    def test_registration(self): self.assertIs(g.NODE_CLASS_MAPPINGS['GPUOptimizer'],g.GPUOptimizer)
-    def test_input_order(self): self.assertEqual(list(self.node.INPUT_TYPES()['optional']),['power_headroom_percent','precise_timing','attention_backend','compile_mode','collect_telemetry','power_temperature_limit_c','dry_run'])
+    def test_registration(self):
+        self.assertIs(g.NODE_CLASS_MAPPINGS['GPUOptimizer'], g.GPUOptimizer)
+
+    def test_input_order(self):
+        self.assertEqual(list(self.node.INPUT_TYPES()['optional']), ['power_headroom_percent', 'precise_timing', 'attention_backend', 'compile_mode', 'collect_telemetry', 'power_temperature_limit_c', 'dry_run'])
+
     def test_model_clone(self):
-        m=self.config(); self.assertIsNot(m,self.m); self.assertNotIn(g._OVERRIDE,self.m.model_options['transformer_options']); self.assertEqual(len(m.get_wrappers('sample',g._TAG)),1)
+        m = self.config()
+        self.assertIsNot(m, self.m)
+        self.assertNotIn(g._OVERRIDE, self.m.model_options['transformer_options'])
+        self.assertEqual(len(m.get_wrappers('sample', g._TAG)), 1)
+
     def test_existing_attention(self):
-        old=object(); self.m.model_options['transformer_options'][g._OVERRIDE]=old
-        self.assertIs(self.config().model_options['transformer_options'][g._OVERRIDE],old)
+        old = object()
+        self.m.model_options['transformer_options'][g._OVERRIDE] = old
+        self.assertIs(self.config().model_options['transformer_options'][g._OVERRIDE], old)
+
     def test_repeat_and_monitor(self):
         m = self.config()
         m.add_wrapper_with_key('sample', 'other', lambda: None)
@@ -139,48 +181,95 @@ class GPUOptimizerTests(unittest.TestCase):
         self.assertIsNone(wrappers[0].fusion)
         self.assertTrue(m3.get_wrappers('sample', 'other'))
         self.assertNotIn(g._OVERRIDE, m3.model_options['transformer_options'])
-    def test_monitor(self): self.assertNotIn(g._OVERRIDE,self.config(mode='Monitor').model_options['transformer_options'])
+
+    def test_monitor(self):
+        self.assertNotIn(g._OVERRIDE, self.config(mode='Monitor').model_options['transformer_options'])
+
     def test_cpu_passthrough(self):
-        self.m.load_device=torch.device('cpu'); self.assertIs(self.config(),self.m)
+        self.m.load_device = torch.device('cpu')
+        self.assertIs(self.config(), self.m)
+
     def test_multigpu_passthrough(self):
-        self.m.get_additional_models_with_key=lambda k:[object()]; self.assertIs(self.config(),self.m)
+        self.m.get_additional_models_with_key = lambda k: [object()]
+        self.assertIs(self.config(), self.m)
+
     def test_dynamic_compile_skip(self):
-        self.m.dynamic=True; m,status=self.node.patch(self.m,compile_mode='Inductor blocks'); self.assertIn('dynamic VRAM retained',status); self.assertTrue(m.dynamic)
-    def test_compile_targets(self): self.assertEqual(g._compile_targets(self.m,'Inductor blocks'),['diffusion_model.blocks.0','diffusion_model.blocks.1'])
+        self.m.dynamic = True
+        m, status = self.node.patch(self.m, compile_mode='Inductor blocks')
+        self.assertIn('dynamic VRAM retained', status)
+        self.assertTrue(m.dynamic)
+
+    def test_compile_targets(self):
+        self.assertEqual(g._compile_targets(self.m, 'Inductor blocks'), ['diffusion_model.blocks.0', 'diffusion_model.blocks.1'])
+
     def test_compile_native_helper_and_ownership(self):
-        pkg=types.ModuleType('comfy_api'); pkg.__path__=[]; helper=types.ModuleType('comfy_api.torch_helpers'); fn=lambda executor, *args, **kwargs:executor(*args, **kwargs)
+        pkg = types.ModuleType('comfy_api')
+        pkg.__path__ = []
+        helper = types.ModuleType('comfy_api.torch_helpers')
+        fn = lambda executor, *args, **kwargs: executor(*args, **kwargs)
         def setup(**kw):
-            self.assertEqual(kw['backend'],'inductor'); self.assertFalse(kw['options']['triton.cudagraphs']); kw['model'].add_wrapper_with_key('apply','torch.compile',fn); kw['model'].model_options[g._COMPILE_OPTIONS]={}
-        helper.set_torch_compile_wrapper=setup
+            self.assertEqual(kw['backend'], 'inductor')
+            self.assertFalse(kw['options']['triton.cudagraphs'])
+            kw['model'].add_wrapper_with_key('apply', 'torch.compile', fn)
+            kw['model'].model_options[g._COMPILE_OPTIONS] = {}
+        helper.set_torch_compile_wrapper = setup
         with patch.dict(sys.modules,{'comfy_api':pkg,'comfy_api.torch_helpers':helper, 'torch._inductor':types.SimpleNamespace(list_options=lambda: ['triton.cudagraphs'])}),patch.object(g,'_installed',return_value=True):
-            m,status=self.node.patch(self.m,compile_mode='Inductor blocks'); self.assertIn('2 target(s)',status); wrapper=m.get_wrappers('apply','torch.compile')[0]; self.assertIs(wrapper,m.model_options[g._COMPILE_OWNER]); self.assertEqual(wrapper(lambda x:x+1, 4),5)
-            self.assertFalse(self.node.patch(m,mode='Monitor')[0].get_wrappers('apply','torch.compile'))
+            m, status = self.node.patch(self.m, compile_mode='Inductor blocks')
+            self.assertIn('2 target(s)', status)
+            wrapper = m.get_wrappers('apply', 'torch.compile')[0]
+            self.assertIs(wrapper, m.model_options[g._COMPILE_OWNER])
+            self.assertEqual(wrapper(lambda x: x + 1, 4), 5)
+            self.assertFalse(self.node.patch(m, mode='Monitor')[0].get_wrappers('apply', 'torch.compile'))
+
     def test_existing_compile_preserved(self):
-        self.m.add_wrapper_with_key('apply','torch.compile',lambda:None); self.assertTrue(self.config(mode='Monitor').get_wrappers('apply','torch.compile'))
+        self.m.add_wrapper_with_key('apply', 'torch.compile', lambda: None)
+        self.assertTrue(self.config(mode='Monitor').get_wrappers('apply', 'torch.compile'))
+
     def test_explicit_flash_calls_native(self):
-        d=self.dispatch('FlashAttention')
-        with patch.object(g,'_eligible',return_value=True): self.assertTrue(torch.equal(d(core.attention_basic,self.x,self.x,self.x,1),self.x+1))
+        d = self.dispatch('FlashAttention')
+        with patch.object(g, '_eligible', return_value=True):
+            self.assertTrue(torch.equal(d(core.attention_basic, self.x, self.x, self.x, 1), self.x + 1))
+
     def test_explicit_sage_calls_native(self):
-        d=self.dispatch('SageAttention (INT8)')
-        with patch.object(g,'_eligible',return_value=True): self.assertTrue(torch.equal(d(core.attention_basic,self.x,self.x,self.x,1),self.x+2))
+        d = self.dispatch('SageAttention (INT8)')
+        with patch.object(g, '_eligible', return_value=True):
+            self.assertTrue(torch.equal(d(core.attention_basic, self.x, self.x, self.x, 1), self.x + 2))
+
     def test_preserve_ineligible(self):
-        d=self.dispatch('FlashAttention'); self.assertTrue(torch.equal(d(core.attention_basic,self.x,self.x,self.x,1),self.x))
+        d = self.dispatch('FlashAttention')
+        self.assertTrue(torch.equal(d(core.attention_basic, self.x, self.x, self.x, 1), self.x))
+
     def test_older_gpu_no_external_flash(self):
-        d=self.dispatch('FlashAttention'); d.capability=(6,1)
-        with patch.object(g,'_eligible',return_value=True): self.assertTrue(torch.equal(d(core.attention_basic,self.x,self.x,self.x,1),self.x))
+        d = self.dispatch('FlashAttention')
+        d.capability = (6, 1)
+        with patch.object(g, '_eligible', return_value=True):
+            self.assertTrue(torch.equal(d(core.attention_basic, self.x, self.x, self.x, 1), self.x))
+
     def test_adaptive_selects_exact_rejects_different(self):
-        d=self.dispatch('Adaptive dense'); n=[0]
-        def timing(fn,device): n[0]+=1; return fn(),10 if n[0]<=2 else 1
+        d = self.dispatch('Adaptive dense')
+        n = [0]
+        def timing(fn, device):
+            n[0] += 1
+            return (fn(), 10 if n[0] <= 2 else 1)
         with patch.object(g,'_eligible',return_value=True),patch.object(d,'_probe_allowed',return_value=True),patch.object(g,'_timed',side_effect=timing):
-            out=d(core.attention_basic,self.x,self.x,self.x,1); self.assertTrue(torch.equal(out,self.x)); self.assertIs(next(iter(d.cache.values())),core.attention_pytorch)
-            self.assertTrue(torch.equal(d(core.attention_basic,self.x,self.x,self.x,1),self.x)); self.assertEqual(n[0],4)
+            out = d(core.attention_basic, self.x, self.x, self.x, 1)
+            self.assertTrue(torch.equal(out, self.x))
+            self.assertIs(next(iter(d.cache.values())), core.attention_pytorch)
+            self.assertTrue(torch.equal(d(core.attention_basic, self.x, self.x, self.x, 1), self.x))
+            self.assertEqual(n[0], 4)
+
     def test_adaptive_keeps_sage(self):
-        d=self.dispatch('Adaptive dense')
-        with patch.object(g,'_eligible',return_value=True): self.assertTrue(torch.equal(d(core.attention_sage,self.x,self.x,self.x,1),self.x+2))
+        d = self.dispatch('Adaptive dense')
+        with patch.object(g, '_eligible', return_value=True):
+            self.assertTrue(torch.equal(d(core.attention_sage, self.x, self.x, self.x, 1), self.x + 2))
+
     def test_native_preview_x0_progress(self):
         mod = preview_fixture()
-        bar = MagicMock(); preview = mod.LatentPreviewer(); preview.decode = MagicMock(return_value='image')
-        store = {}; callback = mod.prepare_callback(bar, preview, store)
+        bar = MagicMock()
+        preview = mod.LatentPreviewer()
+        preview.decode = MagicMock(return_value='image')
+        store = {}
+        callback = mod.prepare_callback(bar, preview, store)
         original = mod.LatentPreviewer.decode_latent_to_preview_image
         with patch.dict(sys.modules, {'latent_preview': mod}):
             fast = g._preview_callback(callback, 'Disabled')
@@ -193,17 +282,23 @@ class GPUOptimizerTests(unittest.TestCase):
             preview.decode.assert_called_once()
 
     def test_preview_interval_and_final_step(self):
-        mod = preview_fixture(); bar = MagicMock(); preview = mod.LatentPreviewer()
-        preview.decode = MagicMock(return_value='image'); store = {}
+        mod = preview_fixture()
+        bar = MagicMock()
+        preview = mod.LatentPreviewer()
+        preview.decode = MagicMock(return_value='image')
+        store = {}
         with patch.dict(sys.modules, {'latent_preview': mod}):
             callback = g._preview_callback(mod.prepare_callback(bar, preview, store), 'Every 2 steps')
-            for i in range(5): callback(i, torch.tensor(i), None, 5)
+            for i in range(5):
+                callback(i, torch.tensor(i), None, 5)
         self.assertEqual([c.args[0] for c in preview.decode.call_args_list], [1, 3, 4])
         self.assertEqual(bar.update_absolute.call_count, 5)
         self.assertEqual(store['x0'], 4)
 
     def test_preview_restores_on_exception(self):
-        mod = preview_fixture(); bar = MagicMock(); preview = mod.LatentPreviewer()
+        mod = preview_fixture()
+        bar = MagicMock()
+        preview = mod.LatentPreviewer()
         bar.update_absolute.side_effect = RuntimeError('cancel')
         original = mod.LatentPreviewer.decode_latent_to_preview_image
         with patch.dict(sys.modules, {'latent_preview': mod}):
@@ -214,12 +309,15 @@ class GPUOptimizerTests(unittest.TestCase):
 
     def test_preview_other_thread_unaffected(self):
         import threading
-        mod = preview_fixture(); bar = MagicMock(); preview = mod.LatentPreviewer()
+        mod = preview_fixture()
+        bar = MagicMock()
+        preview = mod.LatentPreviewer()
         preview.decode = MagicMock(return_value='image')
         results = []
         def progress(*args):
             thread = threading.Thread(target=lambda: results.append(preview.decode_latent_to_preview_image('JPEG', 9)))
-            thread.start(); thread.join()
+            thread.start()
+            thread.join()
         bar.update_absolute.side_effect = progress
         with patch.dict(sys.modules, {'latent_preview': mod}):
             callback = g._preview_callback(mod.prepare_callback(bar, preview, {}), 'Disabled')
@@ -228,14 +326,18 @@ class GPUOptimizerTests(unittest.TestCase):
         preview.decode.assert_called_once_with(9)
 
     def test_preview_external_decoder_preserved(self):
-        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        mod = preview_fixture()
+        preview = mod.LatentPreviewer()
+        bar = MagicMock()
         callback = mod.prepare_callback(bar, preview, {})
         mod.LatentPreviewer.decode_latent_to_preview_image = lambda *args: 'external'
         with patch.dict(sys.modules, {'latent_preview': mod}):
             self.assertIs(g._preview_callback(callback, 'Disabled'), callback)
 
     def test_preview_class_unchanged_during_progress(self):
-        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        mod = preview_fixture()
+        preview = mod.LatentPreviewer()
+        bar = MagicMock()
         preview.decode = MagicMock(return_value='image')
         original = mod.LatentPreviewer.decode_latent_to_preview_image
         def progress(*args):
@@ -248,13 +350,17 @@ class GPUOptimizerTests(unittest.TestCase):
         preview.decode.assert_called_once_with(9)
 
     def test_preview_unknown_source_preserved(self):
-        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        mod = preview_fixture()
+        preview = mod.LatentPreviewer()
+        bar = MagicMock()
         callback = mod.prepare_callback(bar, preview, {})
         with patch.dict(sys.modules, {'latent_preview': mod}), patch.object(g.inspect, 'getsource', side_effect=OSError('source unavailable')):
             self.assertIs(g._preview_callback(callback, 'Disabled'), callback)
 
     def test_preview_late_external_decoder_preserved(self):
-        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        mod = preview_fixture()
+        preview = mod.LatentPreviewer()
+        bar = MagicMock()
         with patch.dict(sys.modules, {'latent_preview': mod}):
             callback = g._preview_callback(mod.prepare_callback(bar, preview, {}), 'Disabled')
             external = MagicMock(return_value='external')
@@ -264,22 +370,47 @@ class GPUOptimizerTests(unittest.TestCase):
             bar.update_absolute.assert_called_once_with(1, 1, 'external')
 
     def test_sampler_exact_args(self):
-        cfg=g._Settings('Monitor','Keep',False,0,78,False); sampler=g._Sampler(cfg,torch.device('cuda:0')); call=MagicMock(return_value=self.x); args=(1,2,3,None,5); self.assertIs(sampler(call,*args,seed=12),self.x); call.assert_called_once_with(*args,seed=12)
+        cfg = g._Settings('Monitor', 'Keep', False, 0, 78, False)
+        sampler = g._Sampler(cfg, torch.device('cuda:0'))
+        call = MagicMock(return_value=self.x)
+        args = (1, 2, 3, None, 5)
+        self.assertIs(sampler(call, *args, seed=12), self.x)
+        call.assert_called_once_with(*args, seed=12)
+
     def test_power_restore_on_error(self):
-        cfg=g._Settings('Optimize','Keep',False,5,78,False); session=g._NVMLSession(torch.device('cuda:0'),cfg)
-        class Err(Exception): pass
-        api=types.SimpleNamespace(NVMLError=Err,NVML_TEMPERATURE_GPU=0,nvmlShutdown=lambda:None); limit=[350000]
-        api.nvmlDeviceGetPowerManagementLimit=lambda h:limit[0]; api.nvmlDeviceGetPowerManagementDefaultLimit=lambda h:350000; api.nvmlDeviceGetPowerManagementLimitConstraints=lambda h:(100000,400000); api.nvmlDeviceGetTemperature=lambda h,x:65; api.nvmlDeviceSetPowerManagementLimit=lambda h,p:limit.__setitem__(0,p)
+        cfg = g._Settings('Optimize', 'Keep', False, 5, 78, False)
+        session = g._NVMLSession(torch.device('cuda:0'), cfg)
+        class Err(Exception):
+            pass
+        api = types.SimpleNamespace(NVMLError=Err, NVML_TEMPERATURE_GPU=0, nvmlShutdown=lambda: None)
+        limit = [350000]
+        api.nvmlDeviceGetPowerManagementLimit = lambda h: limit[0]
+        api.nvmlDeviceGetPowerManagementDefaultLimit = lambda h: 350000
+        api.nvmlDeviceGetPowerManagementLimitConstraints = lambda h: (100000, 400000)
+        api.nvmlDeviceGetTemperature = lambda h, x: 65
+        api.nvmlDeviceSetPowerManagementLimit = lambda h, p: limit.__setitem__(0, p)
         import tempfile
-        def op(): session.api=api; session.handle=object(); session.identity="test-gpu"; return True
+        def op():
+            session.api = api
+            session.handle = object()
+            session.identity = 'test-gpu'
+            return True
         with tempfile.TemporaryDirectory() as state, patch.object(g, "_power_state_dir", return_value=Path(state)), patch.object(session,'_open',side_effect=op):
             with self.assertRaisesRegex(RuntimeError,'sampler'):
                 with session:
-                    self.assertEqual(limit[0],367500); raise RuntimeError('sampler')
-        self.assertEqual(limit[0],350000); self.assertFalse(session.locked)
-    def test_power_thermal_restore(self):
-        cfg=g._Settings('Optimize','Keep',False,5,78,False); session=g._NVMLSession(torch.device('cuda:0'),cfg)
-        session.applied=370000; session.original=350000
-        with patch.object(session,'_temperature',return_value=79),patch.object(session,'_restore_power') as restore: session._poll(); restore.assert_called_once()
+                    self.assertEqual(limit[0], 367500)
+                    raise RuntimeError('sampler')
+        self.assertEqual(limit[0], 350000)
+        self.assertFalse(session.locked)
 
-if __name__=='__main__': unittest.main(verbosity=2)
+    def test_power_thermal_restore(self):
+        cfg = g._Settings('Optimize', 'Keep', False, 5, 78, False)
+        session = g._NVMLSession(torch.device('cuda:0'), cfg)
+        session.applied = 370000
+        session.original = 350000
+        with patch.object(session, '_temperature', return_value=79), patch.object(session, '_restore_power') as restore:
+            session._poll()
+            restore.assert_called_once()
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
