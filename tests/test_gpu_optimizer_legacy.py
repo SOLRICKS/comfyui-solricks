@@ -32,18 +32,28 @@ modules=types.ModuleType('comfy.ldm.modules'); modules.__path__=[]; modules.atte
 fake_modules={'comfy':comfy,'comfy.patcher_extension':pe,'comfy.ldm':ldm,'comfy.ldm.modules':modules,'comfy.ldm.modules.attention':core}
 
 def preview_fixture():
+    import linecache
     mod = types.ModuleType('latent_preview')
-    exec('''class LatentPreviewer:
+    source = '''class LatentPreviewer:
     def decode_latent_to_preview_image(self, preview_format, x0):
         return self.decode(x0)
 
 def prepare_callback(pbar, previewer, x0_output_dict):
+    preview_format = "JPEG"
     def callback(step, x0, x, total_steps):
-        x0_output_dict["x0"] = x0
-        image = previewer.decode_latent_to_preview_image("JPEG", x0)
-        pbar.update_absolute(step + 1, total_steps, image)
+        if x0_output_dict is not None:
+            x0_output_dict["x0"] = x0
+        preview_bytes = None
+        if previewer:
+            if x0.is_nested:
+                x0 = x0.tensors[0]
+            preview_bytes = previewer.decode_latent_to_preview_image(preview_format, x0)
+        pbar.update_absolute(step + 1, total_steps, preview_bytes)
     return callback
-''', mod.__dict__)
+'''
+    filename = '<gpu_optimizer_preview_fixture>'
+    linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
+    exec(compile(source, filename, 'exec'), mod.__dict__)
     return mod
 
 
@@ -78,6 +88,26 @@ class GPUOptimizerTests(unittest.TestCase):
                 settings = model.get_wrappers('sample', g._TAG)[0].settings
                 self.assertEqual(settings.temperature_limit, 82)
 
+    def test_optional_telemetry_and_temperature(self):
+        m = self.config(collect_telemetry=True, power_temperature_limit_c=75)
+        cfg = m.get_wrappers('sample', g._TAG)[0].settings
+        self.assertTrue(cfg.telemetry)
+        self.assertEqual(cfg.temperature_limit, 75)
+        self.assertFalse(self.config().get_wrappers('sample', g._TAG)[0].settings.telemetry)
+        for value in (59, 83, True, 75.5):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.config(power_temperature_limit_c=value)
+
+    def test_dry_run_does_not_patch_model(self):
+        with patch.object(self.m, 'clone') as clone, patch.object(g, '_fusion_setup') as fusion, patch.object(g, '_attention_setup') as attention, patch.object(g, '_compile_setup') as compiler, patch.object(g, '_NVMLSession') as nvml:
+            result, status = self.node.patch(self.m, dry_run=True, power_headroom_percent=10)
+        self.assertIs(result, self.m)
+        self.assertIn('Dry run', status)
+        self.assertIn('kernels not tested', status)
+        for mock in (clone, fusion, attention, compiler, nvml):
+            mock.assert_not_called()
+        self.assertFalse(self.m.wrappers)
+
     def test_removed_parameters(self):
         for name, value in (('telemetry', True), ('temperature_limit', 78), ('kernel_fusion', 'Off')):
             with self.subTest(name=name), self.assertRaises(TypeError):
@@ -92,7 +122,7 @@ class GPUOptimizerTests(unittest.TestCase):
         self.assertIsNone(model.get_wrappers('sample', g._TAG)[0].fusion)
 
     def test_registration(self): self.assertIs(g.NODE_CLASS_MAPPINGS['GPUOptimizer'],g.GPUOptimizer)
-    def test_input_order(self): self.assertEqual(list(self.node.INPUT_TYPES()['optional']),['power_headroom_percent','precise_timing','attention_backend','compile_mode'])
+    def test_input_order(self): self.assertEqual(list(self.node.INPUT_TYPES()['optional']),['power_headroom_percent','precise_timing','attention_backend','compile_mode','collect_telemetry','power_temperature_limit_c','dry_run'])
     def test_model_clone(self):
         m=self.config(); self.assertIsNot(m,self.m); self.assertNotIn(g._OVERRIDE,self.m.model_options['transformer_options']); self.assertEqual(len(m.get_wrappers('sample',g._TAG)),1)
     def test_existing_attention(self):
@@ -167,7 +197,7 @@ class GPUOptimizerTests(unittest.TestCase):
         preview.decode = MagicMock(return_value='image'); store = {}
         with patch.dict(sys.modules, {'latent_preview': mod}):
             callback = g._preview_callback(mod.prepare_callback(bar, preview, store), 'Every 2 steps')
-            for i in range(5): callback(i, i, None, 5)
+            for i in range(5): callback(i, torch.tensor(i), None, 5)
         self.assertEqual([c.args[0] for c in preview.decode.call_args_list], [1, 3, 4])
         self.assertEqual(bar.update_absolute.call_count, 5)
         self.assertEqual(store['x0'], 4)
@@ -203,6 +233,35 @@ class GPUOptimizerTests(unittest.TestCase):
         mod.LatentPreviewer.decode_latent_to_preview_image = lambda *args: 'external'
         with patch.dict(sys.modules, {'latent_preview': mod}):
             self.assertIs(g._preview_callback(callback, 'Disabled'), callback)
+
+    def test_preview_class_unchanged_during_progress(self):
+        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        preview.decode = MagicMock(return_value='image')
+        original = mod.LatentPreviewer.decode_latent_to_preview_image
+        def progress(*args):
+            self.assertIs(mod.LatentPreviewer.decode_latent_to_preview_image, original)
+            self.assertEqual(preview.decode_latent_to_preview_image('JPEG', 9), 'image')
+        bar.update_absolute.side_effect = progress
+        with patch.dict(sys.modules, {'latent_preview': mod}):
+            callback = g._preview_callback(mod.prepare_callback(bar, preview, None), 'Disabled')
+            callback(0, self.x, None, 1)
+        preview.decode.assert_called_once_with(9)
+
+    def test_preview_unknown_source_preserved(self):
+        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        callback = mod.prepare_callback(bar, preview, {})
+        with patch.dict(sys.modules, {'latent_preview': mod}), patch.object(g.inspect, 'getsource', side_effect=OSError('source unavailable')):
+            self.assertIs(g._preview_callback(callback, 'Disabled'), callback)
+
+    def test_preview_late_external_decoder_preserved(self):
+        mod = preview_fixture(); preview = mod.LatentPreviewer(); bar = MagicMock()
+        with patch.dict(sys.modules, {'latent_preview': mod}):
+            callback = g._preview_callback(mod.prepare_callback(bar, preview, {}), 'Disabled')
+            external = MagicMock(return_value='external')
+            with patch.object(mod.LatentPreviewer, 'decode_latent_to_preview_image', external):
+                callback(0, self.x, None, 1)
+            external.assert_called_once_with('JPEG', self.x)
+            bar.update_absolute.assert_called_once_with(1, 1, 'external')
 
     def test_sampler_exact_args(self):
         cfg=g._Settings('Monitor','Keep',False,0,78,False); sampler=g._Sampler(cfg,torch.device('cuda:0')); call=MagicMock(return_value=self.x); args=(1,2,3,None,5); self.assertIs(sampler(call,*args,seed=12),self.x); call.assert_called_once_with(*args,seed=12)

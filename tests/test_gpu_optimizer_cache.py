@@ -65,9 +65,9 @@ class Tests(unittest.TestCase):
         optional = g.GPUOptimizer.INPUT_TYPES()['optional']
         self.assertEqual(list(required), ['model','mode','preview'])
         self.assertEqual(required['mode'][0], ['Optimize','Monitor'])
-        self.assertEqual(list(optional), ['power_headroom_percent','precise_timing','attention_backend','compile_mode'])
+        self.assertEqual(list(optional), ['power_headroom_percent','precise_timing','attention_backend','compile_mode','collect_telemetry','power_temperature_limit_c','dry_run'])
         self.assertEqual([required[x][1]['default'] for x in ('mode','preview')], ['Optimize','Disabled'])
-        self.assertEqual([optional[x][1]['default'] for x in optional], [0,False,'Adaptive dense','Off'])
+        self.assertEqual([optional[x][1]['default'] for x in optional], [0,False,'Adaptive dense','Off',False,82,False])
         self.assertEqual(g.GPUOptimizer.RETURN_TYPES, ('MODEL','STRING'))
         self.assertEqual(g.GPUOptimizer.RETURN_NAMES, ('model','status'))
         import inspect
