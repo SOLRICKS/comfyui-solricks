@@ -5,7 +5,6 @@
 import ast
 import atexit
 import functools
-import hashlib
 import inspect
 import importlib
 import importlib.util
@@ -13,6 +12,7 @@ import json
 import logging
 import math
 import os
+import sys
 import threading
 import time
 import textwrap
@@ -37,12 +37,22 @@ _COMPILE_OPTIONS = "torch_compile_kwargs"
 _COMPILE_OWNER = _TAG + ".compiler"
 _FUSION_MARK = "_solricks_h3_fusion"
 _FUSION_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
-_PREVIEW_LOCK = threading.RLock()
 _POWER_LOCK = threading.Lock()
 _POWER_BLOCKED = set()
 _MIB = 1024 ** 2
+_POWER_TEMP_LIMIT = 82
+_MIN_POWER_TEMP_LIMIT = 60
 _FATAL_CUDA_ERRORS = ("illegal memory access", "device-side assert",
-                      "launch failure", "device lost")
+                       "launch failure", "device lost", "misaligned address",
+                       "illegal instruction", "context is destroyed", "launch timeout")
+_UNSUPPORTED_KERNEL_ERRORS = (
+    "no available kernel", "no viable backend", "no suitable kernel",
+    "no kernel image is available", "not implemented for", "requires compute capability",
+)
+_TRITON_SETUP_ERRORS = (
+    "active drivers", "cannot find compiler", "c compiler",
+    "unsupported gpu", "unsupported architecture", "ptxas error", "`ptxas` failed",
+)
 
 _KERNELS = {
     "Adaptive dense": ("pytorch", "flash"),
@@ -138,42 +148,77 @@ class _Settings(NamedTuple):
     precise_timing: bool
 
 
+def _source_tree(source):
+    tree = ast.parse(textwrap.dedent(source))
+    # Docstrings and formatting do not change the supported function body.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(node) is not None:
+            node.body.pop(0)
+    return ast.dump(tree, include_attributes=False)
+
+
+def _source_matches(fn, expected, module):
+    if (not inspect.isfunction(fn) or getattr(fn, "__wrapped__", None) is not None
+            or fn.__module__ != module):
+        return False
+    try:
+        return _source_tree(inspect.getsource(fn)) == expected
+    except (OSError, TypeError, SyntaxError):
+        return False
+
+
+_PREVIEW_SOURCE = _source_tree("""
+def callback(step, x0, x, total_steps):
+    if x0_output_dict is not None:
+        x0_output_dict["x0"] = x0
+    preview_bytes = None
+    if previewer:
+        if x0.is_nested:
+            x0 = x0.tensors[0]
+        preview_bytes = previewer.decode_latent_to_preview_image(preview_format, x0)
+    pbar.update_absolute(step + 1, total_steps, preview_bytes)
+""")
+
+
 def _preview_callback(callback, policy):
     if policy == "Keep" or not callable(callback):
         return callback
     if (getattr(callback, "__module__", None), getattr(callback, "__qualname__", None)) != (
             "latent_preview", "prepare_callback.<locals>.callback"):
         return callback
+    if not _source_matches(callback, _PREVIEW_SOURCE, "latent_preview"):
+        log.info("[GPU Optimizer] Preview callback changed; retaining native preview")
+        return callback
     try:
         from latent_preview import LatentPreviewer
-    except (ImportError, AttributeError):
+        # Read the native callback state without replacing its closure or decoder.
+        state = inspect.getclosurevars(callback).nonlocals
+    except (ImportError, AttributeError, ValueError, TypeError):
+        return callback
+    if set(state) != {"pbar", "preview_format", "previewer", "x0_output_dict"}:
+        log.info("[GPU Optimizer] Preview callback state changed; retaining native preview")
+        return callback
+    previewer, store, pbar = state["previewer"], state["x0_output_dict"], state["pbar"]
+    if previewer is None:
         return callback
     decode = getattr(LatentPreviewer, "decode_latent_to_preview_image", None)
-    if (not callable(decode) or getattr(decode, "__module__", None) != "latent_preview"
-            or getattr(decode, "__qualname__", None) != "LatentPreviewer.decode_latent_to_preview_image"):
+    if (not callable(getattr(pbar, "update_absolute", None))
+            or (store is not None and type(store) is not dict)
+            or getattr(decode, "__module__", None) != "latent_preview"
+            or getattr(decode, "__qualname__", None) != "LatentPreviewer.decode_latent_to_preview_image"
+            or getattr(getattr(previewer, "decode_latent_to_preview_image", None), "__func__", None) is not decode):
+        log.info("[GPU Optimizer] Custom preview decoder or state; retaining native preview")
         return callback
     interval = {"Every 4 steps": 4, "Every 2 steps": 2}.get(policy)
 
     def reduced(step, x0, x, total_steps):
-        with _PREVIEW_LOCK:
-            if interval and ((step + 1) % interval == 0 or step + 1 == total_steps):
-                return callback(step, x0, x, total_steps)
-            if getattr(LatentPreviewer, "decode_latent_to_preview_image", None) is not decode:
-                return callback(step, x0, x, total_steps)
-            thread = threading.get_ident()
-
-            def quiet(previewer, *args, **kwargs):
-                if threading.get_ident() == thread:
-                    return None
-                return decode(previewer, *args, **kwargs)
-
-            # Keep the original callback and restore the decoder after this step.
-            LatentPreviewer.decode_latent_to_preview_image = quiet
-            try:
-                return callback(step, x0, x, total_steps)
-            finally:
-                if getattr(LatentPreviewer, "decode_latent_to_preview_image", None) is quiet:
-                    LatentPreviewer.decode_latent_to_preview_image = decode
+        if (interval and ((step + 1) % interval == 0 or step + 1 == total_steps)
+                or getattr(getattr(previewer, "decode_latent_to_preview_image", None), "__func__", None) is not decode
+                or getattr(LatentPreviewer, "decode_latent_to_preview_image", None) is not decode):
+            return callback(step, x0, x, total_steps)
+        if store is not None:
+            store["x0"] = x0
+        pbar.update_absolute(step + 1, total_steps, None)
 
     return reduced
 
@@ -209,14 +254,17 @@ class _NVMLSession:
 
     def _errors(self):
         error = getattr(self.api, "NVMLError", None)
-        errors = (AttributeError, OSError)
+        errors = (OSError,)
         if isinstance(error, type) and issubclass(error, Exception):
             errors += (error,)
         return errors
 
     def _read(self, name, *args):
+        read = getattr(self.api, name, None)
+        if not callable(read):
+            return None
         try:
-            return getattr(self.api, name)(self.handle, *args)
+            return read(self.handle, *args)
         except self._errors():
             return None
 
@@ -230,18 +278,28 @@ class _NVMLSession:
         except (ImportError, OSError):
             log.info("[GPU Optimizer] NVML unavailable")
             return False
+        init = getattr(self.api, "nvmlInit", None)
+        shutdown = getattr(self.api, "nvmlShutdown", None)
+        get_handle = getattr(self.api, "nvmlDeviceGetHandleByUUID", None)
+        if not all(callable(fn) for fn in (init, shutdown, get_handle)):
+            log.info("[GPU Optimizer] NVML API incomplete")
+            return False
+        # CUDA and NVML indices may differ.
         try:
-            self.api.nvmlInit()
-            self.initialized = True
-            # CUDA and NVML indices may differ.
             identity = _nvml_uuid(getattr(torch.cuda.get_device_properties(self.device), "uuid", None))
-            if identity is None:
-                log.info("[GPU Optimizer] CUDA device UUID unavailable or MIG; NVML skipped")
-                return False
-            self.handle = self.api.nvmlDeviceGetHandleByUUID(identity.encode("ascii"))
+        except (TypeError, ValueError) as error:
+            log.info("[GPU Optimizer] CUDA device UUID: %s", error)
+            return False
+        if identity is None:
+            log.info("[GPU Optimizer] CUDA device UUID unavailable or MIG; NVML skipped")
+            return False
+        try:
+            init()
+            self.initialized = True
+            self.handle = get_handle(identity.encode("ascii"))
             self.identity = identity
             return True
-        except self._errors() + (TypeError, ValueError) as error:
+        except self._errors() as error:
             log.info("[GPU Optimizer] NVML: %s", error)
             return False
 
@@ -340,6 +398,10 @@ class _NVMLSession:
     def _apply_power(self):
         if not self.settings.power_headroom or self.settings.mode != "Optimize":
             return
+        set_limit = getattr(self.api, "nvmlDeviceSetPowerManagementLimit", None)
+        if not callable(set_limit):
+            log.info("[GPU Optimizer] NVML power control unavailable")
+            return
         self.locked = _POWER_LOCK.acquire(blocking=False)
         if not self.locked:
             log.info("[GPU Optimizer] Another power session is active")
@@ -370,7 +432,7 @@ class _NVMLSession:
             return
         self.original, self.applied = current, target
         try:
-            self.api.nvmlDeviceSetPowerManagementLimit(self.handle, target)
+            set_limit(self.handle, target)
         except self._errors() as error:
             log.info("[GPU Optimizer] Power setting: %s", error)
             self._restore_power()
@@ -402,8 +464,13 @@ class _NVMLSession:
             if not self.restore_uncertain:
                 self._finish_power()
             return
+        set_limit = getattr(self.api, "nvmlDeviceSetPowerManagementLimit", None)
+        if not callable(set_limit):
+            self.restore_uncertain = True
+            log.error("[GPU Optimizer] NVML power control unavailable; check driver power limit")
+            return
         try:
-            self.api.nvmlDeviceSetPowerManagementLimit(self.handle, self.original)
+            set_limit(self.handle, self.original)
             actual = self._read("nvmlDeviceGetPowerManagementLimit")
             if actual == self.original:
                 self._finish_power()
@@ -414,6 +481,10 @@ class _NVMLSession:
         except self._errors() as error:
             self.restore_uncertain = True
             log.error("[GPU Optimizer] Power restore failed: %s. Check the driver power limit.", error)
+        except Exception:
+            self.restore_uncertain = True
+            log.exception("[GPU Optimizer] Unexpected power restore failure; recovery record retained")
+            raise
 
     def _poll(self):
         temperature = self._temperature()
@@ -471,8 +542,6 @@ class _NVMLSession:
                     if self.applied is None:
                         break
                     self._restore_power()
-                if self.applied is not None and self.identity is not None:
-                    _POWER_BLOCKED.add(self.identity)
             if self.samples:
                 def average(i):
                     values = [row[i] for row in self.samples if row[i] is not None]
@@ -480,6 +549,8 @@ class _NVMLSession:
                 log.info("[GPU Optimizer] Avg GPU: %s%% | SM clock: %s MHz | power: %s W | temperature: %s C",
                          average(1), average(2), average(3), average(0))
         finally:
+            if self.applied is not None and self.identity is not None:
+                _POWER_BLOCKED.add(self.identity)
             try:
                 with self.power_mutex:
                     if self.initialized:
@@ -574,16 +645,37 @@ def _signature(original, q, k, v, heads, reshape, output_reshape, scale):
             heads, reshape, output_reshape, scale)
 
 
+def _fatal_cuda_error(error):
+    return any(token in str(error).lower() for token in _FATAL_CUDA_ERRORS)
+
+
 def _candidate_error(error):
+    if _fatal_cuda_error(error):
+        return False
     if isinstance(error, (torch.cuda.OutOfMemoryError, NotImplementedError)):
         return True
-    if not isinstance(error, RuntimeError):
+    # Some attention backends expose unsupported kernels only as RuntimeError.
+    return isinstance(error, RuntimeError) and any(
+        token in str(error).lower() for token in _UNSUPPORTED_KERNEL_ERRORS)
+
+
+def _triton_probe_error(error):
+    if _fatal_cuda_error(error):
         return False
-    message = str(error).lower()
-    return any(token in message for token in (
-        "no available kernel", "no viable backend", "no suitable kernel",
-        "no kernel image is available", "not implemented for", "requires compute capability",
-    )) and not any(token in message for token in _FATAL_CUDA_ERRORS)
+    if _candidate_error(error) or isinstance(error, (ImportError, OSError)):
+        return True
+    for module, names in (
+        ("triton.compiler.errors", ("CompilationError",)),
+        ("triton.runtime.errors", ("OutOfResources", "PTXASError")),
+        ("triton", ("CompilationError", "OutOfResources")),
+    ):
+        loaded = sys.modules.get(module)
+        for name in names:
+            cls = getattr(loaded, name, None)
+            if isinstance(cls, type) and issubclass(cls, Exception) and isinstance(error, cls):
+                return True
+    return isinstance(error, RuntimeError) and any(
+        token in str(error).lower() for token in _TRITON_SETUP_ERRORS)
 
 
 def _compiling():
@@ -719,7 +811,9 @@ class _Attention:
         reference = run(original)
         try:
             selected, base_ms, best_ms, label = self._benchmark(run, original, reference, candidates)
-        except torch.cuda.OutOfMemoryError:
+        except torch.cuda.OutOfMemoryError as error:
+            if _fatal_cuda_error(error):
+                raise
             log.info("[GPU Optimizer] Attention probe ran out of VRAM")
         else:
             with self.lock:
@@ -845,14 +939,11 @@ class _H3Fusion:
                 or row.device != self.device or row.ndim != 1
                 or row.numel() != n or not row.is_contiguous()):
             return False
-        try:
-            version = row._version
-        except RuntimeError:
-            # H3 row maps are immutable for the lifetime of a forward.
-            if not row.is_inference():
-                return False
-            version = None
-        key = (id(row), version, table_rows)
+        # Inference tensors have no version counter; never cache their contents.
+        if row.is_inference():
+            lo, hi = torch.aminmax(row)
+            return int(lo.item()) >= -table_rows and int(hi.item()) < table_rows
+        key = (id(row), row._version, table_rows)
         previous = self.row_cache.get(key)
         if previous is not None and previous[0]() is row:
             return previous[1]
@@ -896,7 +987,9 @@ class _H3Fusion:
             probe = h[:count].clone()
             ref = probe.clone()
             self.native(ref, shift, scale, [(0, count, ids)])
-        except torch.cuda.OutOfMemoryError:
+        except torch.cuda.OutOfMemoryError as error:
+            if _fatal_cuda_error(error):
+                raise
             self.verified[key] = False
             log.info("[GPU Optimizer] H3 modulation probe ran out of VRAM")
             return False
@@ -904,14 +997,7 @@ class _H3Fusion:
             self._launch(probe, shift, scale, ids)
             valid = bool(torch.equal(probe, ref))
         except Exception as error:
-            message = str(error).lower()
-            if any(word in message for word in _FATAL_CUDA_ERRORS):
-                raise
-            if not (_candidate_error(error) or isinstance(error, (ImportError, OSError))
-                    or type(error).__module__.startswith("triton")
-                    or (isinstance(error, RuntimeError) and any(word in message for word in (
-                        "active drivers", "c compiler", "cuda driver", "cannot find compiler",
-                        "unsupported gpu", "unsupported architecture", "ptxas")))):
+            if not _triton_probe_error(error):
                 raise
             log.warning("[GPU Optimizer] H3 fusion probe: %s", error)
             valid = False
@@ -953,24 +1039,32 @@ def _owned_fusion(value):
     return getattr(getattr(value, "__func__", None), _FUSION_MARK, False) is True
 
 
-# ComfyUI H3 source compatibility (blob f2ab281).
-_H3_SOURCE = {
-    'forward': 'ca90247f13b6f25e2d94d12e39989f5dd948effc4a5258264bf3adb140470cec',
-    '_mod_scale_shift': '063a0643a921f841dd5196241446cec80f56ca47aa164851c428e967c99576f3',
-    '_mod_row': 'feee751950013a07feede64de64b86eb75015514f721a137791b05676f2d64bd',
-}
+# Only the three functions replaced by the modulation adapter need to match.
+_H3_SOURCE = {name: _source_tree(source) for name, source in {
+    "forward": """
+        def forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
+            attention = self.attn if attention is None else attention
+            shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb)
+            h = _mod_scale_shift(self.norm1(x), shift_msa, scale_msa, mod_segments)
+            x = _mod_gate(x, gate_msa, attention(h, rope_freqs=rope_freqs, transformer_options=transformer_options), mod_segments)
+            h = _mod_scale_shift(self.norm2(x), shift_mlp, scale_mlp, mod_segments)
+            return _mod_gate(x, gate_mlp, self.mlp(h), mod_segments)
+    """,
+    "_mod_scale_shift": """
+        def _mod_scale_shift(h, shift, scale, segments):
+            for a, b, row in segments:
+                h[a:b].mul_(1.0 + _mod_row(scale, row, h.dtype)).add_(_mod_row(shift, row, h.dtype))
+            return h
+    """,
+    "_mod_row": """
+        def _mod_row(vecs, row, dtype):
+            return vecs[row].to(dtype)
+    """,
+}.items()}
 
 
 def _h3_source_matches(fn, name, module):
-    if (not inspect.isfunction(fn) or getattr(fn, "__wrapped__", None) is not None
-            or fn.__module__ != module):
-        return False
-    try:
-        source = textwrap.dedent(inspect.getsource(fn))
-        normalized = ast.unparse(ast.parse(source))
-    except (OSError, TypeError, SyntaxError):
-        return False
-    return hashlib.sha256(normalized.encode()).hexdigest() == _H3_SOURCE[name]
+    return _source_matches(fn, _H3_SOURCE[name], module)
 
 
 def _fusion_setup(model, device):
@@ -1016,7 +1110,9 @@ def _fusion_setup(model, device):
         return None, "fusion=no unmodified H3 blocks"
     try:
         kernel = _load_modulation_kernel()
-    except (ImportError, OSError, RuntimeError) as error:
+    except Exception as error:
+        if not _triton_probe_error(error):
+            raise
         log.info("[GPU Optimizer] Triton: %s", error)
         return None, "fusion=Triton unavailable"
     fusion = _H3Fusion(native, kernel, device)
@@ -1179,6 +1275,13 @@ class GPUOptimizer:
                 "tooltip": "Dense kernel benchmark with FP16/BF16 tolerances; Sage quantizes attention."}),
             "compile_mode": (list(_COMPILERS), {"default": "Off",
                 "tooltip": "Compile static model patchers with Inductor."}),
+            "collect_telemetry": ("BOOLEAN", {"default": False,
+                "tooltip": "Collect GPU telemetry in Optimize; always enabled in Monitor."}),
+            "power_temperature_limit_c": ("INT", {"default": _POWER_TEMP_LIMIT,
+                "min": _MIN_POWER_TEMP_LIMIT, "max": _POWER_TEMP_LIMIT,
+                "tooltip": "Restore raised power at this GPU temperature; does not stop sampling."}),
+            "dry_run": ("BOOLEAN", {"default": False,
+                "tooltip": "Report device and requested settings without patching the model."}),
         }}
 
     RETURN_TYPES = ("MODEL", "STRING")
@@ -1189,13 +1292,29 @@ class GPUOptimizer:
 
     def patch(self, model, mode="Optimize", preview="Disabled",
               power_headroom_percent=0, precise_timing=False,
-              attention_backend="Adaptive dense", compile_mode="Off"):
+              attention_backend="Adaptive dense", compile_mode="Off",
+              collect_telemetry=False, power_temperature_limit_c=_POWER_TEMP_LIMIT,
+              dry_run=False):
         if mode not in ("Optimize", "Monitor") or preview not in _PREVIEWS:
             raise ValueError("Invalid GPU Optimizer mode or preview policy")
         if attention_backend not in _ATTENTION or compile_mode not in _COMPILERS:
             raise ValueError("Invalid GPU Optimizer compute mode")
         if type(power_headroom_percent) is not int or not 0 <= power_headroom_percent <= 10:
             raise ValueError("Invalid GPU Optimizer power settings")
+        if (type(power_temperature_limit_c) is not int
+                or not _MIN_POWER_TEMP_LIMIT <= power_temperature_limit_c <= _POWER_TEMP_LIMIT):
+            raise ValueError("Invalid GPU Optimizer temperature limit")
+
+        if dry_run:
+            device = _device(model)
+            hardware = _info(device) if device is not None else "no CUDA/HIP device"
+            status = (f"Dry run | {hardware} | mode={mode}; attention={attention_backend}; "
+                      f"compile={compile_mode}; preview={preview}; multi-GPU={_multi_gpu(model)}; "
+                      f"telemetry={mode == 'Monitor' or bool(collect_telemetry)}; "
+                      f"requested power={power_headroom_percent}%; temperature={power_temperature_limit_c} C; "
+                      "model unchanged; kernels not tested")
+            log.info("[GPU Optimizer %s] %s", __version__, status)
+            return model, f"GPU Optimizer {__version__} | {status}"
 
         try:
             from comfy.patcher_extension import WrappersMP
@@ -1222,8 +1341,8 @@ class GPUOptimizer:
         cloned = model.clone()
         _clear_owned(cloned, sampler_kind, apply_kind)
 
-        cfg = _Settings(mode, preview, mode == "Monitor", power_headroom_percent,
-                        82, bool(precise_timing))
+        cfg = _Settings(mode, preview, mode == "Monitor" or bool(collect_telemetry),
+                        power_headroom_percent, power_temperature_limit_c, bool(precise_timing))
 
         fusion, fusion_status = None, "fusion=off"
         attention_status, compile_status = "attention=existing", "compile=off"
