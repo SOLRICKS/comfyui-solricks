@@ -23,9 +23,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import NamedTuple
 
-
 import torch
-
 
 
 __version__ = "0.4.1"
@@ -42,6 +40,15 @@ _POWER_BLOCKED = set()
 _MIB = 1024 ** 2
 _POWER_TEMP_LIMIT = 82
 _MIN_POWER_TEMP_LIMIT = 60
+
+# Attention probes: memory budget, cache size and timing threshold.
+_MAX_PROBE_BYTES = 96 * _MIB
+_MIN_PROBE_FREE = 768 * _MIB
+_MAX_ATTENTION_PROBES = 4
+_MAX_ATTENTION_CACHE = 128
+_PROBE_SPEED_RATIO = 0.90
+_OOM_RETRY_SECONDS = 5.0
+_MIN_FUSION_ELEMENTS = 16384
 _FATAL_CUDA_ERRORS = ("illegal memory access", "device-side assert",
                        "launch failure", "device lost", "misaligned address",
                        "illegal instruction", "context is destroyed", "launch timeout")
@@ -150,7 +157,6 @@ class _Settings(NamedTuple):
 
 def _source_tree(source):
     tree = ast.parse(textwrap.dedent(source))
-    # Docstrings and formatting do not change the supported function body.
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(node) is not None:
             node.body.pop(0)
@@ -191,7 +197,6 @@ def _preview_callback(callback, policy):
         return callback
     try:
         from latent_preview import LatentPreviewer
-        # Read the native callback state without replacing its closure or decoder.
         state = inspect.getclosurevars(callback).nonlocals
     except (ImportError, AttributeError, ValueError, TypeError):
         return callback
@@ -231,6 +236,76 @@ def _power_state_dir():
     return root / "solricks" / "gpu-optimizer"
 
 
+def _process_scope():
+    # A Linux PID is only meaningful within the same boot and PID namespace.
+    try:
+        if os.name == "nt":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                guid, _ = winreg.QueryValueEx(key, "MachineGuid")
+            return "windows:" + str(uuid.UUID(guid))
+        if sys.platform.startswith("linux"):
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            ns = os.stat("/proc/self/ns/pid")
+            return f"linux:{uuid.UUID(boot)}:{ns.st_dev}:{ns.st_ino}"
+    except (OSError, ValueError, ImportError):
+        pass
+    return None
+
+
+def _process_dead(pid):
+    if type(pid) is not int or not 0 < pid < 2**31 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel.OpenProcess
+        open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        open_process.restype = wintypes.HANDLE
+        wait = kernel.WaitForSingleObject
+        wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        wait.restype = wintypes.DWORD
+        close = kernel.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        close.restype = wintypes.BOOL
+        handle = open_process(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER: no such PID
+        try:
+            return wait(handle, 0) == 0  # WAIT_OBJECT_0
+        finally:
+            close(handle)
+    if sys.platform.startswith("linux"):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _lock_power_file(path):
+    # Leave the lock file on disk. Unlinking it could let another process lock a new inode
+    # while the original file is still locked.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        file.close()
+        raise
+    return file
+
+
 class _NVMLSession:
     def __init__(self, device, settings):
         self.device = device
@@ -246,7 +321,9 @@ class _NVMLSession:
         self.locked = False
         self.stop = threading.Event()
         self.worker = None
-        self.samples = []
+        self.sample_totals = [0.0] * 4
+        self.sample_counts = [0] * 4
+        self.file_lock = None
         self.power_mutex = threading.RLock()
         self.recovery_file = None
         self.exit_registered = False
@@ -303,6 +380,50 @@ class _NVMLSession:
             log.info("[GPU Optimizer] NVML: %s", error)
             return False
 
+    def _journal_path(self):
+        return _power_state_dir() / (uuid.uuid5(uuid.NAMESPACE_OID, self.identity).hex + ".json")
+
+    def _recover_pending(self, path, set_limit):
+        # The caller holds both locks. Journals from older versions lack a scope
+        # field and need manual recovery.
+        try:
+            with path.open("r", encoding="utf-8") as file:
+                raw = file.read(4097)
+            if len(raw) > 4096:
+                return False
+            record = json.loads(raw)
+            scope = _process_scope()
+            if not isinstance(record, dict) or scope is None or record.get("scope") != scope:
+                return False
+            if record.get("gpu") != self.identity or not _process_dead(record.get("pid")):
+                return False
+            original, target = record.get("original_mw"), record.get("target_mw")
+            if type(original) is not int or type(target) is not int or not 0 < original < target:
+                return False
+            limits = self._read("nvmlDeviceGetPowerManagementLimitConstraints")
+            default = self._read("nvmlDeviceGetPowerManagementDefaultLimit")
+            current = self._read("nvmlDeviceGetPowerManagementLimit")
+            if (not isinstance(limits, (tuple, list)) or len(limits) != 2
+                    or any(type(v) is not int for v in limits)
+                    or type(default) is not int or type(current) is not int):
+                return False
+            minimum, maximum = limits
+            if not (0 < minimum <= default <= original < target <= maximum
+                    and target <= default * 110 // 100):
+                return False
+            if current == target:
+                set_limit(self.handle, original)
+                if self._read("nvmlDeviceGetPowerManagementLimit") != original:
+                    return False
+            elif current != original:
+                return False
+            path.unlink()
+            log.info("[GPU Optimizer] Recovered board power to %.0f W; increase skipped for this run", original / 1000)
+            return True
+        except (ValueError, UnicodeError) + self._errors() as error:
+            log.warning("[GPU Optimizer] Power recovery: %s", error)
+            return False
+
     def _arm_restore(self, current, target):
         if self.identity is None:
             return False
@@ -311,11 +432,12 @@ class _NVMLSession:
         try:
             root = _power_state_dir()
             root.mkdir(parents=True, exist_ok=True)
-            path = root / (uuid.uuid5(uuid.NAMESPACE_OID, self.identity).hex + ".json")
+            path = self._journal_path()
             with path.open("x", encoding="utf-8") as file:
                 created = True
                 json.dump({"gpu": self.identity, "original_mw": current,
-                           "target_mw": target, "pid": os.getpid()}, file)
+                           "target_mw": target, "pid": os.getpid(),
+                           "scope": _process_scope()}, file)
                 file.flush()
                 os.fsync(file.fileno())
             if os.name == "posix":
@@ -409,6 +531,18 @@ class _NVMLSession:
         if self.identity is not None and self.identity in _POWER_BLOCKED:
             log.warning("[GPU Optimizer] Power increase blocked after an unverified restore; check the driver power limit and recovery file")
             return
+        if self.identity is None:
+            return
+        path = self._journal_path()
+        try:
+            self.file_lock = _lock_power_file(path.parent / ".locks" / (path.stem + ".lock"))
+        except (OSError, ImportError) as error:
+            log.warning("[GPU Optimizer] Power lock unavailable: %s", error)
+            return
+        if path.exists():
+            if not self._recover_pending(path, set_limit):
+                log.warning("[GPU Optimizer] Pending power recovery: %s. Verify the GPU power limit before removing this file.", path)
+            return
         temperature = self._temperature()
         current = self._read("nvmlDeviceGetPowerManagementLimit")
         default = self._read("nvmlDeviceGetPowerManagementDefaultLimit")
@@ -497,10 +631,12 @@ class _NVMLSession:
             clock_type = getattr(self.api, "NVML_CLOCK_SM", None)
             clock = None if clock_type is None else self._read("nvmlDeviceGetClockInfo", clock_type)
             power = self._read("nvmlDeviceGetPowerUsage")
-            self.samples.append((temperature, getattr(utilization, "gpu", None), clock,
-                                 None if power is None else power / 1000))
-            if len(self.samples) > 1024:
-                del self.samples[:512]
+            values = (temperature, getattr(utilization, "gpu", None), clock,
+                      None if power is None else power / 1000)
+            for i, value in enumerate(values):
+                if isinstance(value, (int, float)) and math.isfinite(value):
+                    self.sample_totals[i] += value
+                    self.sample_counts[i] += 1
 
     def _run(self):
         while not self.stop.wait(0.5):
@@ -542,10 +678,10 @@ class _NVMLSession:
                     if self.applied is None:
                         break
                     self._restore_power()
-            if self.samples:
+            if any(self.sample_counts):
                 def average(i):
-                    values = [row[i] for row in self.samples if row[i] is not None]
-                    return f"{sum(values)/len(values):.1f}" if values else "n/a"
+                    count = self.sample_counts[i]
+                    return f"{self.sample_totals[i]/count:.1f}" if count else "n/a"
                 log.info("[GPU Optimizer] Avg GPU: %s%% | SM clock: %s MHz | power: %s W | temperature: %s C",
                          average(1), average(2), average(3), average(0))
         finally:
@@ -561,9 +697,14 @@ class _NVMLSession:
                         finally:
                             self.initialized = False
             finally:
-                if self.locked:
-                    _POWER_LOCK.release()
-                    self.locked = False
+                try:
+                    if self.file_lock is not None:
+                        self.file_lock.close()
+                        self.file_lock = None
+                finally:
+                    if self.locked:
+                        _POWER_LOCK.release()
+                        self.locked = False
         return False
 
 
@@ -590,6 +731,8 @@ class _Sampler:
         start = time.perf_counter()
         fusion = self.fusion
         before = fusion.snapshot() if fusion is not None else None
+        row_checks = fusion.inference_row_checks if fusion is not None else 0
+        indexed = fusion.indexed_calls if fusion is not None else 0
         monitor = cfg.telemetry or (cfg.mode == "Optimize" and cfg.power_headroom)
         session = _NVMLSession(self.device, cfg) if monitor and not _is_hip() else nullcontext()
         try:
@@ -606,6 +749,8 @@ class _Sampler:
             calls, elements, skipped = (a - b for a, b in zip(fusion.snapshot(), before))
             log.info("[GPU Optimizer] H3 modulation: %d fused segments, %.1fM elements, %d native segments",
                      calls, elements / 1e6, skipped)
+            log.info("[GPU Optimizer] H3 row maps: %d indexed fused segments, %d inference validations",
+                     fusion.indexed_calls - indexed, fusion.inference_row_checks - row_checks)
         return result
 
 
@@ -654,7 +799,7 @@ def _candidate_error(error):
         return False
     if isinstance(error, (torch.cuda.OutOfMemoryError, NotImplementedError)):
         return True
-    # Some attention backends expose unsupported kernels only as RuntimeError.
+    # Older backend APIs may report unsupported kernels as RuntimeError.
     return isinstance(error, RuntimeError) and any(
         token in str(error).lower() for token in _UNSUPPORTED_KERNEL_ERRORS)
 
@@ -726,6 +871,7 @@ class _Attention:
         self.kernels = kernels
         self.capability = tuple(torch.cuda.get_device_capability(device))
         self.cache = {}
+        self.retry_after = {}
         self.lock = threading.Lock()
         self.probes = 0
 
@@ -736,7 +882,7 @@ class _Attention:
         other = object.__new__(type(self))
         memo[id(self)] = other
         other.__dict__ = {**self.__dict__, "kernels": self.kernels.copy(),
-                          "cache": {}, "lock": threading.Lock(), "probes": 0}
+                          "cache": {}, "retry_after": {}, "lock": threading.Lock(), "probes": 0}
         return other
 
     def _candidates(self, original, q, heads, reshape):
@@ -757,10 +903,14 @@ class _Attention:
         if _capturing(self.device):
             return False
         size = sum(t.numel() * t.element_size() for t in (q, k, v))
-        if size > 96 * _MIB:
+        if size > _MAX_PROBE_BYTES:
             return False
         free, _ = torch.cuda.mem_get_info(self.device)
-        return free >= max(768 * _MIB, 8 * size)
+        return free >= max(_MIN_PROBE_FREE, 8 * size)
+
+    def _remember_native(self, key):
+        if key in self.cache or len(self.cache) < _MAX_ATTENTION_CACHE:
+            self.cache[key] = None
 
     def __call__(self, original, q, k, v, heads, mask=None, attn_precision=None,
                  skip_reshape=False, skip_output_reshape=False, **kwargs):
@@ -781,28 +931,40 @@ class _Attention:
         b, d = q.shape[0], q.shape[-1] if skip_reshape else q.shape[-1] // heads
         length = q.shape[2] if skip_reshape else q.shape[1]
         expected = (b, heads, length, d) if skip_output_reshape else (b, length, heads * d)
-        if self.mode != "Adaptive dense":
-            candidate = next(self._candidates(original, q, heads, skip_reshape), None)
-            if candidate is None or _compiling():
-                return run(candidate[1] if candidate else original)
-            return self._dispatch(run, original, candidate[1], q, expected)
-
         if _compiling():
-            return run(original)
-
+            if self.mode == "Adaptive dense":
+                return run(original)
+            candidate = next(self._candidates(original, q, heads, skip_reshape), None)
+            return run(candidate[1] if candidate else original)
         key = _signature(original, q, k, v, heads, skip_reshape,
                          skip_output_reshape, kwargs.get("scale"))
+        if self.mode != "Adaptive dense":
+            retry = self.retry_after.get(key)
+            if key in self.cache or (retry is not None and retry > time.monotonic()):
+                return run(original)
+            candidate = next(self._candidates(original, q, heads, skip_reshape), None)
+            if candidate is None:
+                return run(original)
+            return self._dispatch(run, original, candidate[1], q, expected, key)
+
         with self.lock:
             cached = key in self.cache
             selected = self.cache.get(key)
             candidates = ()
-            if not cached and self.probes < 4:
-                candidates = tuple(self._candidates(original, q, heads, skip_reshape))
-                if candidates and self._probe_allowed(q, k, v):
-                    self.probes += 1
-                    self.cache[key] = None
+            if not cached and self.probes < _MAX_ATTENTION_PROBES:
+                size = sum(t.numel() * t.element_size() for t in (q, k, v))
+                if size > _MAX_PROBE_BYTES:
+                    self._remember_native(key)
+                    log.debug("[GPU Optimizer] Attention probe skipped: %.1f MiB QKV", size / _MIB)
                 else:
-                    candidates = ()
+                    candidates = tuple(self._candidates(original, q, heads, skip_reshape))
+                    if not candidates:
+                        self._remember_native(key)
+                    elif self._probe_allowed(q, k, v):
+                        self.probes += 1
+                        self.cache[key] = None
+                    else:
+                        candidates = ()
         if cached:
             return self._dispatch(run, original, selected, q, expected, key) if selected else run(original)
         if not candidates:
@@ -825,6 +987,7 @@ class _Attention:
     def _dispatch(self, run, original, candidate, q, expected, key=None):
         if _capturing(self.device):
             return run(original)
+        transient = False
         try:
             output = run(candidate)
             if (isinstance(output, torch.Tensor) and output.shape == expected
@@ -836,9 +999,14 @@ class _Attention:
             if not _candidate_error(error):
                 raise
             log.info("[GPU Optimizer] Attention fallback: %s", error)
+            transient = isinstance(error, torch.cuda.OutOfMemoryError)
         if key is not None:
             with self.lock:
-                self.cache[key] = None
+                if transient and self.mode != "Adaptive dense":
+                    if key in self.retry_after or len(self.retry_after) < _MAX_ATTENTION_CACHE:
+                        self.retry_after[key] = time.monotonic() + _OOM_RETRY_SECONDS
+                else:
+                    self._remember_native(key)
         return run(original)
 
     def _benchmark(self, run, original, reference, candidates):
@@ -863,7 +1031,7 @@ class _Attention:
                 log.info("[GPU Optimizer] %s probe skipped: %s", name, error)
                 continue
             if (timings and all(math.isfinite(ms) and ms > 0 for ms in timings)
-                    and max(timings) < best_ms * 0.90):
+                    and max(timings) < best_ms * _PROBE_SPEED_RATIO):
                 best, best_ms, label = fn, max(timings), name
         return best, base_ms, best_ms, label
 
@@ -885,8 +1053,6 @@ class _Attention:
         return timings
 
 
-
-# Lazy Triton import
 @functools.lru_cache(maxsize=1)
 def _load_modulation_kernel():
     import triton
@@ -912,7 +1078,7 @@ def _load_modulation_kernel():
         shift = tl.load(Shift + row * SHIFT_STRIDE + col, valid, other=0)
         scale = scale.to(dtype).to(tl.float32)
         shift = shift.to(dtype).to(tl.float32)
-        # Match PyTorch rounding
+        # Round after each operation, as in the unfused PyTorch path.
         gain = (1.0 + scale).to(dtype).to(tl.float32)
         product = (h * gain).to(dtype).to(tl.float32)
         tl.store(H + i, (product + shift).to(dtype), valid)
@@ -928,6 +1094,7 @@ class _H3Fusion:
         self.verified = {}
         self.row_cache = {}
         self.calls = self.elements = self.skipped = 0
+        self.indexed_calls = self.inference_row_checks = 0
 
     def snapshot(self):
         return self.calls, self.elements, self.skipped
@@ -939,8 +1106,9 @@ class _H3Fusion:
                 or row.device != self.device or row.ndim != 1
                 or row.numel() != n or not row.is_contiguous()):
             return False
-        # Inference tensors have no version counter; never cache their contents.
+        # Inference tensors lack a version counter, so check the indices again.
         if row.is_inference():
+            self.inference_row_checks += 1
             lo, hi = torch.aminmax(row)
             return int(lo.item()) >= -table_rows and int(hi.item()) < table_rows
         key = (id(row), row._version, table_rows)
@@ -1010,7 +1178,7 @@ class _H3Fusion:
         if not self._eligible(h, shift, scale):
             self.skipped += len(segments)
             return self.native(h, shift, scale, segments)
-        # Contiguous packed streams only
+        # Check that the segments cover the entire packed stream.
         end = 0
         for a, b, row in segments:
             if type(a) is not int or type(b) is not int or a != end or not a <= b <= h.shape[0]:
@@ -1022,15 +1190,16 @@ class _H3Fusion:
             return self.native(h, shift, scale, segments)
         for a, b, row in segments:
             part = h[a:b]
-            if (part.numel() < 16384 or part.numel() >= 2**31
+            if (part.numel() < _MIN_FUSION_ELEMENTS or part.numel() >= 2**31
                     or not self._valid_rows(row, b - a, scale.shape[0])
                     or not self._verify(part, shift, scale, row)):
                 self.native(h, shift, scale, [(a, b, row)])
                 self.skipped += 1
                 continue
-            # No retry after an in-place launch.
+            # A failed launch may have already modified part of h.
             self._launch(part, shift, scale, row)
             self.calls += 1
+            self.indexed_calls += isinstance(row, torch.Tensor)
             self.elements += part.numel()
         return h
 
@@ -1039,7 +1208,7 @@ def _owned_fusion(value):
     return getattr(getattr(value, "__func__", None), _FUSION_MARK, False) is True
 
 
-# Only the three functions replaced by the modulation adapter need to match.
+# ComfyUI H3 adapter reference functions.
 _H3_SOURCE = {name: _source_tree(source) for name, source in {
     "forward": """
         def forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
