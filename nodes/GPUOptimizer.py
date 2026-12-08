@@ -2,8 +2,10 @@
 # Copyright (c) 2026 SOLRICKS
 # GPU Optimizer
 
+import ast
 import atexit
 import functools
+import hashlib
 import inspect
 import importlib
 import importlib.util
@@ -13,6 +15,7 @@ import math
 import os
 import threading
 import time
+import textwrap
 import types
 import uuid
 import weakref
@@ -34,9 +37,12 @@ _COMPILE_OPTIONS = "torch_compile_kwargs"
 _COMPILE_OWNER = _TAG + ".compiler"
 _FUSION_MARK = "_solricks_h3_fusion"
 _FUSION_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_PREVIEW_LOCK = threading.RLock()
 _POWER_LOCK = threading.Lock()
 _POWER_BLOCKED = set()
 _MIB = 1024 ** 2
+_FATAL_CUDA_ERRORS = ("illegal memory access", "device-side assert",
+                      "launch failure", "device lost")
 
 _KERNELS = {
     "Adaptive dense": ("pytorch", "flash"),
@@ -133,33 +139,41 @@ class _Settings(NamedTuple):
 
 
 def _preview_callback(callback, policy):
-    if policy == "Keep" or not isinstance(callback, types.FunctionType):
+    if policy == "Keep" or not callable(callback):
         return callback
-    if (callback.__module__, callback.__qualname__) != (
-        "latent_preview", "prepare_callback.<locals>.callback"
-    ):
-        return callback
-    names = callback.__code__.co_freevars
-    if set(names) != {"pbar", "preview_format", "previewer", "x0_output_dict"}:
+    if (getattr(callback, "__module__", None), getattr(callback, "__qualname__", None)) != (
+            "latent_preview", "prepare_callback.<locals>.callback"):
         return callback
     try:
-        if callback.__closure__[names.index("previewer")].cell_contents is None:
-            return callback
-    except (TypeError, ValueError, IndexError):
+        from latent_preview import LatentPreviewer
+    except (ImportError, AttributeError):
         return callback
-    empty_cell = (lambda value: lambda: value)(None).__closure__[0]
-    cells = tuple(empty_cell if name == "previewer" else cell
-                  for name, cell in zip(names, callback.__closure__))
-    quiet = types.FunctionType(callback.__code__, callback.__globals__, callback.__name__,
-                               callback.__defaults__, cells)
-    quiet.__kwdefaults__ = callback.__kwdefaults__
-    if policy == "Disabled":
-        return quiet
-    interval = 4 if policy == "Every 4 steps" else 2
+    decode = getattr(LatentPreviewer, "decode_latent_to_preview_image", None)
+    if (not callable(decode) or getattr(decode, "__module__", None) != "latent_preview"
+            or getattr(decode, "__qualname__", None) != "LatentPreviewer.decode_latent_to_preview_image"):
+        return callback
+    interval = {"Every 4 steps": 4, "Every 2 steps": 2}.get(policy)
 
     def reduced(step, x0, x, total_steps):
-        fn = callback if (step + 1) % interval == 0 or step + 1 == total_steps else quiet
-        return fn(step, x0, x, total_steps)
+        with _PREVIEW_LOCK:
+            if interval and ((step + 1) % interval == 0 or step + 1 == total_steps):
+                return callback(step, x0, x, total_steps)
+            if getattr(LatentPreviewer, "decode_latent_to_preview_image", None) is not decode:
+                return callback(step, x0, x, total_steps)
+            thread = threading.get_ident()
+
+            def quiet(previewer, *args, **kwargs):
+                if threading.get_ident() == thread:
+                    return None
+                return decode(previewer, *args, **kwargs)
+
+            # Keep the original callback and restore the decoder after this step.
+            LatentPreviewer.decode_latent_to_preview_image = quiet
+            try:
+                return callback(step, x0, x, total_steps)
+            finally:
+                if getattr(LatentPreviewer, "decode_latent_to_preview_image", None) is quiet:
+                    LatentPreviewer.decode_latent_to_preview_image = decode
 
     return reduced
 
@@ -569,9 +583,7 @@ def _candidate_error(error):
     return any(token in message for token in (
         "no available kernel", "no viable backend", "no suitable kernel",
         "no kernel image is available", "not implemented for", "requires compute capability",
-    )) and not any(token in message for token in (
-        "illegal memory access", "device-side assert", "launch failure", "device lost",
-    ))
+    )) and not any(token in message for token in _FATAL_CUDA_ERRORS)
 
 
 def _compiling():
@@ -780,7 +792,7 @@ class _Attention:
 
 
 
-# Triton is optional; do not load its compiler when the node is imported.
+# Lazy Triton import
 @functools.lru_cache(maxsize=1)
 def _load_modulation_kernel():
     import triton
@@ -806,7 +818,7 @@ def _load_modulation_kernel():
         shift = tl.load(Shift + row * SHIFT_STRIDE + col, valid, other=0)
         scale = scale.to(dtype).to(tl.float32)
         shift = shift.to(dtype).to(tl.float32)
-        # Preserve the three rounding points of the eager operations.
+        # Match PyTorch rounding
         gain = (1.0 + scale).to(dtype).to(tl.float32)
         product = (h * gain).to(dtype).to(tl.float32)
         tl.store(H + i, (product + shift).to(dtype), valid)
@@ -893,8 +905,7 @@ class _H3Fusion:
             valid = bool(torch.equal(probe, ref))
         except Exception as error:
             message = str(error).lower()
-            if any(word in message for word in ("illegal memory access", "device-side assert",
-                                                "launch failure", "device lost")):
+            if any(word in message for word in _FATAL_CUDA_ERRORS):
                 raise
             if not (_candidate_error(error) or isinstance(error, (ImportError, OSError))
                     or type(error).__module__.startswith("triton")
@@ -913,7 +924,7 @@ class _H3Fusion:
         if not self._eligible(h, shift, scale):
             self.skipped += len(segments)
             return self.native(h, shift, scale, segments)
-        # The core uses a contiguous packed stream. Leave unusual layouts alone.
+        # Contiguous packed streams only
         end = 0
         for a, b, row in segments:
             if type(a) is not int or type(b) is not int or a != end or not a <= b <= h.shape[0]:
@@ -942,6 +953,26 @@ def _owned_fusion(value):
     return getattr(getattr(value, "__func__", None), _FUSION_MARK, False) is True
 
 
+# ComfyUI H3 source compatibility (blob f2ab281).
+_H3_SOURCE = {
+    'forward': 'ca90247f13b6f25e2d94d12e39989f5dd948effc4a5258264bf3adb140470cec',
+    '_mod_scale_shift': '063a0643a921f841dd5196241446cec80f56ca47aa164851c428e967c99576f3',
+    '_mod_row': 'feee751950013a07feede64de64b86eb75015514f721a137791b05676f2d64bd',
+}
+
+
+def _h3_source_matches(fn, name, module):
+    if (not inspect.isfunction(fn) or getattr(fn, "__wrapped__", None) is not None
+            or fn.__module__ != module):
+        return False
+    try:
+        source = textwrap.dedent(inspect.getsource(fn))
+        normalized = ast.unparse(ast.parse(source))
+    except (OSError, TypeError, SyntaxError):
+        return False
+    return hashlib.sha256(normalized.encode()).hexdigest() == _H3_SOURCE[name]
+
+
 def _fusion_setup(model, device):
     patches = getattr(model, "object_patches", None)
     add = getattr(model, "add_object_patch", None)
@@ -964,14 +995,11 @@ def _fusion_setup(model, device):
             or not isinstance(block_type, type) or not callable(native)):
         return None, "fusion=model unsupported"
     original = block_type.forward
-    if (not isinstance(native, types.FunctionType)
-            or not {"mul_", "add_"}.issubset(native.__code__.co_names)
-            or not isinstance(original, types.FunctionType)
-            or original.__globals__.get("_mod_scale_shift") is not native
-            or "_mod_scale_shift" not in original.__code__.co_names
-            or tuple(inspect.signature(original).parameters) != (
-                "self", "x", "t_emb", "mod_segments", "rope_freqs",
-                "transformer_options", "attention")):
+    gate = getattr(core, "_mod_gate", None)
+    if (not callable(gate)
+            or not _h3_source_matches(original, "forward", core.__name__)
+            or not _h3_source_matches(native, "_mod_scale_shift", core.__name__)
+            or not _h3_source_matches(getattr(core, "_mod_row", None), "_mod_row", core.__name__)):
         return None, "fusion=H3 forward changed"
     targets = []
     for i, block in enumerate(getattr(root, "blocks", ())):
@@ -992,18 +1020,23 @@ def _fusion_setup(model, device):
         log.info("[GPU Optimizer] Triton: %s", error)
         return None, "fusion=Triton unavailable"
     fusion = _H3Fusion(native, kernel, device)
-    # Keep the original forward, its attention argument and all native weight ops.
-    scope = dict(original.__globals__, _mod_scale_shift=fusion)
-    fused_forward = types.FunctionType(original.__code__, scope, original.__name__,
-                                       original.__defaults__, original.__closure__)
-    fused_forward.__kwdefaults__ = original.__kwdefaults__
     owner = uuid.uuid4().hex
 
     @functools.wraps(original)
     def forward(block, *args, **kwargs):
         options = kwargs.get("transformer_options", args[4] if len(args) > 4 else None)
-        fn = fused_forward if isinstance(options, dict) and options.get(_FUSION_MARK) == owner else original
-        return fn(block, *args, **kwargs)
+        if not isinstance(options, dict) or options.get(_FUSION_MARK) != owner:
+            return original(block, *args, **kwargs)
+        return fused_block(block, *args, **kwargs)
+
+    def fused_block(block, x, t_emb, mod_segments, rope_freqs, transformer_options, attention=None):
+        attention = block.attn if attention is None else attention
+        shift1, scale1, gate1, shift2, scale2, gate2 = block.adaln_proj(t_emb)
+        h = fusion(block.norm1(x), shift1, scale1, mod_segments)
+        x = gate(x, gate1, attention(h, rope_freqs=rope_freqs,
+                                    transformer_options=transformer_options), mod_segments)
+        h = fusion(block.norm2(x), shift2, scale2, mod_segments)
+        return gate(x, gate2, block.mlp(h), mod_segments)
 
     setattr(forward, _FUSION_MARK, True)
     for name, block in targets:

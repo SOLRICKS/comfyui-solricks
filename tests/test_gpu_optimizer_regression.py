@@ -139,8 +139,16 @@ class Tests(unittest.TestCase):
     def test_owned_wrapper(self):
         m=Model();m.add_wrapper_with_key('sample',g._TAG,object());m.add_wrapper_with_key('sample','external',object());g._clear_owned(m,'sample','apply');self.assertEqual(len(m.get_wrappers('sample','external')),1);self.assertFalse(m.get_wrappers('sample',g._TAG))
     def test_preview_keeps_x0(self):
-        ns={'__name__':'latent_preview'};exec('def prepare_callback(previewer, pbar, x0_output_dict):\n preview_format="JPEG"\n def callback(step,x0,x,total_steps):\n  x0_output_dict["x0"]=x0\n  preview_bytes=previewer.decode_latent_to_preview_image(preview_format,x0) if previewer else None\n  pbar.update_absolute(step+1,total_steps,preview_bytes)\n return callback',ns)
-        prev=Mock();bar=Mock();data={};cb=ns['prepare_callback'](prev,bar,data);q=g._preview_callback(cb,'Disabled');q(0,'latent',None,4);self.assertEqual(data['x0'],'latent');prev.decode_latent_to_preview_image.assert_not_called();bar.update_absolute.assert_called_once_with(1,4,None)
+        from test_gpu_optimizer_legacy import preview_fixture
+        mod = preview_fixture(); prev = mod.LatentPreviewer(); prev.decode = Mock()
+        bar = Mock(); data = {}
+        with patch.dict(sys.modules, {'latent_preview': mod}):
+            q = g._preview_callback(mod.prepare_callback(bar, prev, data), 'Disabled')
+            q(0, 'latent', None, 4)
+        self.assertEqual(data['x0'], 'latent')
+        prev.decode.assert_not_called()
+        bar.update_absolute.assert_called_once_with(1, 4, None)
+
     def test_adaptive_dispatch_and_cache(self):
         core=types.ModuleType('core')
         ref=torch.ones((1,2,64),dtype=torch.float16)
