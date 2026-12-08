@@ -114,6 +114,36 @@ class FusionTests(unittest.TestCase):
         self.assertTrue(torch.equal(self.fusion(self.h.clone(),self.s,self.c,[(0,64,row)]),expected))
         self.assertEqual(self.fusion.calls,1)
 
+    @torch.inference_mode()
+    def test_inference_row_mutation_revalidated(self):
+        row = torch.zeros(64, dtype=torch.long)
+        self.assertTrue(self.fusion._valid_rows(row, 64, 4))
+        row[0] = 4
+        self.assertFalse(self.fusion._valid_rows(row, 64, 4))
+        self.assertFalse(self.fusion.row_cache)
+        with self.assertRaises(IndexError):
+            self.fusion(self.h.clone(), self.s, self.c, [(0, 64, row)])
+        self.fusion._launch.assert_not_called()
+        row[0] = -1
+        self.assertTrue(self.fusion._valid_rows(row, 64, 4))
+
+    @torch.no_grad()
+    def test_unknown_triton_error_propagates(self):
+        cls = type('InternalBug', (RuntimeError,), {'__module__': 'triton.runtime.errors'})
+        self.fusion._launch.side_effect = cls('unexpected internal bug')
+        with self.assertRaises(cls):
+            self.fusion(self.h.clone(), self.s, self.c, [(0, 64, 0)])
+
+    @torch.no_grad()
+    def test_typed_triton_compiler_error_falls_back(self):
+        cls = type('CompilationError', (Exception,), {'__module__': 'triton.compiler.errors'})
+        module = types.SimpleNamespace(CompilationError=cls)
+        self.fusion._launch.side_effect = cls('compile failed')
+        with patch.dict(sys.modules, {'triton.compiler.errors': module}):
+            expected = native(self.h.clone(), self.s, self.c, [(0, 64, 0)])
+            self.assertTrue(torch.equal(self.fusion(self.h.clone(), self.s, self.c, [(0, 64, 0)]), expected))
+        self.assertEqual(self.fusion.calls, 0)
+
     @torch.no_grad()
     def test_capture_preserves_native(self):
         with patch.object(g,'_capturing',return_value=True):
@@ -253,6 +283,18 @@ class IntegrationTests(unittest.TestCase):
         self.assertIsNone(fusion)
         self.assertIn('H3 forward changed', status)
         self.assertFalse(self.model.object_patches)
+
+    def test_source_comments_and_docstrings_accepted(self):
+        source = g.inspect.getsource(self.core.DiTBlock.forward)
+        lines = source.splitlines()
+        lines.insert(1, '        """Updated documentation."""')
+        lines.insert(2, '        # New comment, same computation')
+        real = g.inspect.getsource
+        def updated(fn):
+            return '\n'.join(lines) if fn is self.core.DiTBlock.forward else real(fn)
+        with patch.object(g.inspect, 'getsource', side_effect=updated):
+            _, status = g._fusion_setup(self.model, torch.device('cpu'))
+        self.assertIn('2 blocks', status)
 
     def test_source_unavailable_retains_native(self):
         with patch.object(g.inspect, 'getsource', side_effect=OSError('source unavailable')):

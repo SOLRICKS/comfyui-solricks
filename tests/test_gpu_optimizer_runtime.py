@@ -72,6 +72,13 @@ class RuntimeTests(unittest.TestCase):
             self.invoke(a)
         self.assertIsNotNone(a.cache[key])
 
+    def test_fatal_error_overrides_recoverable_type(self):
+        error = torch.cuda.OutOfMemoryError('illegal memory access; OOM')
+        self.assertFalse(g._candidate_error(error))
+        self.assertFalse(g._triton_probe_error(error))
+        error = RuntimeError('No available kernel: misaligned address')
+        self.assertFalse(g._candidate_error(error))
+
     def test_unrelated_runtime_error_propagates(self):
         a, _ = self.cached(Mock(side_effect=RuntimeError('unexpected internal bug')))
         with self.assertRaisesRegex(RuntimeError, 'internal bug'):
@@ -217,6 +224,31 @@ class RuntimeTests(unittest.TestCase):
         s.__exit__(None, None, None)
         s.__exit__(None, None, None)
         self.assertEqual(api.writes, [367500, 350000])
+        self.assertFalse(s.locked)
+
+    def test_nvml_missing_function_and_internal_error(self):
+        api = NVML(); s = self.power_session(api)
+        self.assertIsNone(s._read('missing_function'))
+        api.nvmlDeviceGetTemperature = Mock(side_effect=AttributeError('internal bug'))
+        with self.assertRaisesRegex(AttributeError, 'internal bug'):
+            s._temperature()
+
+    def test_missing_power_setter_never_writes(self):
+        api = NVML(); s = self.power_session(api)
+        api.nvmlDeviceSetPowerManagementLimit = None
+        s._raise_power()
+        self.assertFalse(s.locked)
+        self.assertIsNone(s.recovery_file)
+        self.assertEqual(api.writes, [])
+
+    def test_unexpected_restore_error_keeps_record(self):
+        api = NVML(); s = self.power_session(api)
+        s._raise_power()
+        api.nvmlDeviceSetPowerManagementLimit = Mock(side_effect=AttributeError('internal bug'))
+        with self.assertRaisesRegex(AttributeError, 'internal bug'):
+            s.__exit__(None, None, None)
+        self.assertTrue(s.recovery_file.is_file())
+        self.assertIn(s.identity, g._POWER_BLOCKED)
         self.assertFalse(s.locked)
 
     def test_invalid_power_reading(self):
