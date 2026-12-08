@@ -1,0 +1,92 @@
+# SOLRICKS — Tests & Benchmarks
+
+Run commands from the `comfyui-solricks` repository root using the existing ComfyUI Python environment. For Windows Portable, set:
+
+```powershell
+$python = "..\..\..\python_embeded\python.exe"
+```
+
+For a standard installation with its Python environment activated, use `$python = "python"` instead.
+
+## Regression tests
+
+```powershell
+# MiniMax H3 Upscaler
+& $python -m unittest discover -s tests -p "test_h3*.py" -v
+
+# GPU Optimizer
+& $python -m unittest discover -s tests -p "test_gpu_optimizer_*.py" -v
+
+# Video TAA + DLAA
+& $python -m unittest discover -s tests -p "test_video_taadlaa.py" -v
+```
+
+- **MiniMax H3 Upscaler:** geometry, deterministic noise, overlap normalization, memory recovery and attention compatibility.
+- **GPU Optimizer:** model patch ownership, attention selection, preview handling, H3 modulation, compiler fallback and NVML power recovery. Hardware tests require compatible CUDA/Triton kernels and may be skipped when unavailable.
+- **Video TAA + DLAA:** temporal processing, model loading and Video Chunks behavior.
+
+The CPU tests use synthetic inputs or mocked runtime components. They do not establish end-to-end visual equivalence on real diffusion models. H3 CPU tests require PyTorch, NumPy, Pillow and OpenCV; TAA + DLAA tests also use safetensors.
+
+## Smoke test
+
+```powershell
+& $python tests/smoke_test.py
+```
+
+Windows Portable users can also run `tests/run_smoke_test.bat`.
+
+## MiniMax H3 GPU benchmark
+
+Stop the ComfyUI server before benchmarking to avoid competing GPU allocations. Replace the paths and model filenames with those in your installation.
+
+```powershell
+& $python tests/benchmark_h3.py `
+  --comfy-dir "path/to/ComfyUI" `
+  --video "path/to/source.mp4" `
+  --model "YOUR_H3_FL2VA_MODEL.safetensors" `
+  --vae "YOUR_H3_VIDEO_VAE.safetensors" `
+  --lora "h3_upscale_refiner_bf16.safetensors" `
+  --megapixels 2.0 --frames 120 `
+  --budgets 49152 32768 16384 8192 4096 0 `
+  --comfy-arg=--normalvram --skip-lpips `
+  --output h3_benchmark.json
+```
+
+`0` selects the adaptive budget. The first successful trial is the comparison reference, not ground truth. Use `--repeats 2` or more to measure run-to-run variance. Larger GPUs can include a 65536-token reference trial. Start with a short clip; `--frames 0` processes the entire video.
+
+The default latent upscaler is `minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors`. Use `--upscale-model` to override it, `--text-encoder` and `--prompt` for text conditioning, or `--extra-model-paths` for additional model directories. External custom-node patches and audio conditioning are not loaded by this benchmark.
+
+The adaptive budget accounts for memory pressure and estimated reclaimable weights. Explicit budgets bypass the initial heuristic, but OOM recovery remains active. Smaller effective budgets can change receptive context and output quality. Unified-memory devices, dynamic mappings and target-model weights are not counted as independently reclaimable VRAM.
+
+LPIPS is optional. If compatible dependencies are already installed, enable it by installing `lpips` and removing `--skip-lpips`:
+
+```powershell
+& $python -m pip install --no-deps lpips
+```
+
+LPIPS uses AlexNet on CPU and may download weights on the first run. Its default maximum image side is 512 pixels; `--lpips-max-side 0` uses full resolution.
+
+## Video TAA + DLAA benchmark
+
+```powershell
+& $python tests/benchmark_taadlaa.py --device auto --frames 8 --repeats 3 --output taadlaa_benchmark.json
+```
+
+The benchmark compares the node presets against bypass using synthetic sequences. Add `--video "path/to/source.mp4"` for a local clip (requires FFmpeg and ffprobe), or `--baseline-node-dir` to compare against an older package. Use `--device cuda` to require CUDA.
+
+## GPU Optimizer validation
+
+For end-to-end performance measurements, compare the same workflow with GPU Optimizer bypassed and enabled. Keep the model, LoRAs, seed, sigmas, steps, resolution, attention backend and preview settings consistent. Leave `power_headroom_percent` at `0` unless testing power behavior specifically. Separate cold-start runs from warm runs and repeat measurements. Confirm that H3 Fusion is active in the runtime log when testing it.
+
+## Reading benchmark results
+
+| Metric | Meaning |
+| --- | --- |
+| `seconds`, `frames_per_second` | H3 synchronized node wall time and throughput; excludes initial model loading, video reading and metric calculation. |
+| `peak_allocated_bytes`, `peak_reserved_bytes` | PyTorch CUDA allocator peaks, not total device or unified-memory usage. |
+| `rgb_psnr_db`, `rgb_ssim` | Similarity to the reference output. Exact matches have `identical: true` and null PSNR. |
+| `lpips_alex` | Optional perceptual distance from the reference. |
+| `temporal_delta_mae` | Difference in consecutive-frame changes relative to the reference, not absolute flicker. |
+| `effective_budget`, `attempted_budgets`, `decode_retry_windows`, `events` | Actual memory plans, retries and fallbacks. |
+
+Use the same inputs, model files and software versions for comparisons. OS caches may remain warm between trials. Benchmark agreement with a reference does not prove absolute visual quality or compatibility with every workflow.
