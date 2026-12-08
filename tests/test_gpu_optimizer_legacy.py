@@ -55,18 +55,24 @@ class GPUOptimizerTests(unittest.TestCase):
         self.assertTrue(settings.telemetry)
         self.assertEqual(settings.temperature_limit, 82)
 
-    def test_temperature_limit_validation(self):
-        model = self.config(temperature_limit=82)
-        self.assertEqual(model.get_wrappers('sample', g._TAG)[0].settings.temperature_limit, 82)
-        for value in (59, 83, 82.0, True):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.config(temperature_limit=value)
+    def test_fixed_temperature_limit(self):
+        for mode in ('Optimize', 'Monitor'):
+            with self.subTest(mode=mode):
+                model = self.config(mode=mode)
+                settings = model.get_wrappers('sample', g._TAG)[0].settings
+                self.assertEqual(settings.temperature_limit, 82)
 
-    def test_legacy_fusion_off(self):
-        with patch.object(g, '_fusion_setup') as setup:
-            model, status = self.node.patch(self.m, kernel_fusion='Off')
-        setup.assert_not_called()
-        self.assertIn('fusion=off', status)
+    def test_removed_parameters(self):
+        for name, value in (
+            ('telemetry', True),
+            ('temperature_limit', 78),
+            ('kernel_fusion', 'Off'),
+        ):
+            with self.subTest(name=name), self.assertRaises(TypeError):
+                self.config(**{name: value})
+
+        with self.assertRaises(ValueError):
+            self.config(mode='Off')
 
     def test_auto_fusion_unsupported_model(self):
         with patch.object(g, '_fusion_setup', return_value=(None, 'fusion=model unsupported')):
@@ -81,10 +87,18 @@ class GPUOptimizerTests(unittest.TestCase):
     def test_existing_attention(self):
         old=object(); self.m.model_options['transformer_options'][g._OVERRIDE]=old
         self.assertIs(self.config().model_options['transformer_options'][g._OVERRIDE],old)
-    def test_repeat_and_off(self):
-        m=self.config(); m.add_wrapper_with_key('sample','other',lambda:None); m2=self.node.patch(m)[0]
-        self.assertEqual(len(m2.get_wrappers('sample',g._TAG)),1)
-        m3=self.node.patch(m2,mode='Off')[0]; self.assertFalse(m3.get_wrappers('sample',g._TAG)); self.assertTrue(m3.get_wrappers('sample','other')); self.assertNotIn(g._OVERRIDE,m3.model_options['transformer_options'])
+    def test_repeat_and_monitor(self):
+        m = self.config()
+        m.add_wrapper_with_key('sample', 'other', lambda: None)
+        m2 = self.node.patch(m)[0]
+        self.assertEqual(len(m2.get_wrappers('sample', g._TAG)), 1)
+
+        m3 = self.node.patch(m2, mode='Monitor')[0]
+        wrappers = m3.get_wrappers('sample', g._TAG)
+        self.assertEqual(len(wrappers), 1)
+        self.assertIsNone(wrappers[0].fusion)
+        self.assertTrue(m3.get_wrappers('sample', 'other'))
+        self.assertNotIn(g._OVERRIDE, m3.model_options['transformer_options'])
     def test_monitor(self): self.assertNotIn(g._OVERRIDE,self.config(mode='Monitor').model_options['transformer_options'])
     def test_cpu_passthrough(self):
         self.m.load_device=torch.device('cpu'); self.assertIs(self.config(),self.m)
@@ -100,9 +114,9 @@ class GPUOptimizerTests(unittest.TestCase):
         helper.set_torch_compile_wrapper=setup
         with patch.dict(sys.modules,{'comfy_api':pkg,'comfy_api.torch_helpers':helper, 'torch._inductor':types.SimpleNamespace(list_options=lambda: ['triton.cudagraphs'])}),patch.object(g,'_installed',return_value=True):
             m,status=self.node.patch(self.m,compile_mode='Inductor blocks'); self.assertIn('2 target(s)',status); wrapper=m.get_wrappers('apply','torch.compile')[0]; self.assertIs(wrapper,m.model_options[g._COMPILE_OWNER]); self.assertEqual(wrapper(lambda x:x+1, 4),5)
-            self.assertFalse(self.node.patch(m,mode='Off')[0].get_wrappers('apply','torch.compile'))
+            self.assertFalse(self.node.patch(m,mode='Monitor')[0].get_wrappers('apply','torch.compile'))
     def test_existing_compile_preserved(self):
-        self.m.add_wrapper_with_key('apply','torch.compile',lambda:None); self.assertTrue(self.config(mode='Off').get_wrappers('apply','torch.compile'))
+        self.m.add_wrapper_with_key('apply','torch.compile',lambda:None); self.assertTrue(self.config(mode='Monitor').get_wrappers('apply','torch.compile'))
     def test_explicit_flash_calls_native(self):
         d=self.dispatch('FlashAttention')
         with patch.object(g,'_eligible',return_value=True): self.assertTrue(torch.equal(d(core.attention_basic,self.x,self.x,self.x,1),self.x+1))
