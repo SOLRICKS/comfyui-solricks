@@ -50,7 +50,7 @@ class PowerExitTests(unittest.TestCase):
         s.__exit__(None, None, None)
         self.assertEqual(api.current, 350000)
         self.assertFalse(s.exit_registered)
-        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertEqual(list(self.state.glob("*.json")), [])
 
     def test_missing_identity_never_writes(self):
         s, api = self.session(identity=None)
@@ -62,14 +62,14 @@ class PowerExitTests(unittest.TestCase):
         with patch.object(g.os, 'fsync', side_effect=OSError('disk error')):
             s._raise_power()
         self.assertEqual(api.writes, [])
-        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertEqual(list(self.state.glob("*.json")), [])
 
     def test_exit_registration_failure_never_writes(self):
         s, api = self.session()
         with patch.object(g.atexit, 'register', side_effect=RuntimeError('register failed')):
             s._raise_power()
         self.assertEqual(api.writes, [])
-        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertEqual(list(self.state.glob("*.json")), [])
 
     def test_existing_recovery_file_blocks_write(self):
         s, api = self.session()
@@ -93,7 +93,7 @@ class PowerExitTests(unittest.TestCase):
         api.fail_restore = False
         s._exit_restore()
         self.assertEqual(api.current, 350000)
-        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertEqual(list(self.state.glob("*.json")), [])
 
     def test_exit_does_not_overwrite_external_limit(self):
         s, api = self.session()
@@ -103,7 +103,7 @@ class PowerExitTests(unittest.TestCase):
         api.current = 300000
         s._exit_restore()
         self.assertEqual(api.current, 300000)
-        self.assertEqual(list(self.state.iterdir()), [])
+        self.assertEqual(list(self.state.glob("*.json")), [])
 
     def subprocess_power(self, hard):
         # Fake the driver with a file shared by both processes.
@@ -148,11 +148,93 @@ if sys.argv[2] == 'hard':
         self.assertEqual(len(records), 1)
         self.assertEqual(json.loads(records[0].read_text())['original_mw'], 350000)
         s, api = self.session(NVML(current=367500))
-        # An existing record blocks a fresh write, even if a different process owns it.
+        # The dead owner is verified before restoring; do not raise again in this run.
         with patch.object(g, '_power_state_dir', return_value=self.state / 'journal'):
             s.settings = s.settings._replace(power_headroom=10)
             s._raise_power()
+        if g._process_scope() is None:
+            self.assertEqual(api.writes, [])
+            self.assertTrue(records[0].exists())
+        else:
+            self.assertEqual(api.writes, [350000])
+            self.assertFalse(records[0].exists())
+
+    def pending(self, s, **changes):
+        record = dict(gpu=s.identity, original_mw=350000, target_mw=367500,
+                      pid=12345, scope='local-scope')
+        record.update(changes)
+        path = s._journal_path()
+        path.write_text(json.dumps(record))
+        return path
+
+    def test_recover_dead_owner(self):
+        s, api = self.session(NVML(current=367500))
+        path = self.pending(s)
+        with patch.object(g, '_process_scope', return_value='local-scope'), patch.object(g, '_process_dead', return_value=True):
+            s._raise_power()
+        self.assertEqual(api.writes, [350000])
+        self.assertFalse(path.exists())
+        self.assertIsNone(s.applied)
+
+    def test_live_or_reused_pid_blocks_recovery(self):
+        s, api = self.session(NVML(current=367500))
+        path = self.pending(s, pid=os.getpid())
+        with patch.object(g, '_process_scope', return_value='local-scope'):
+            s._raise_power()
         self.assertEqual(api.writes, [])
+        self.assertTrue(path.exists())
+
+    def test_other_scope_blocks_recovery(self):
+        s, api = self.session(NVML(current=367500))
+        path = self.pending(s, scope='other-host')
+        with patch.object(g, '_process_scope', return_value='local-scope'), patch.object(g, '_process_dead', return_value=True) as dead:
+            s._raise_power()
+        dead.assert_not_called()
+        self.assertEqual(api.writes, [])
+        self.assertTrue(path.exists())
+
+    def test_external_power_change_preserved(self):
+        s, api = self.session(NVML(current=360000))
+        path = self.pending(s)
+        with patch.object(g, '_process_scope', return_value='local-scope'), patch.object(g, '_process_dead', return_value=True):
+            s._raise_power()
+        self.assertEqual(api.writes, [])
+        self.assertTrue(path.exists())
+
+    def test_already_restored_clears_record_without_write(self):
+        s, api = self.session()
+        path = self.pending(s)
+        with patch.object(g, '_process_scope', return_value='local-scope'), patch.object(g, '_process_dead', return_value=True):
+            s._raise_power()
+        self.assertEqual(api.writes, [])
+        self.assertFalse(path.exists())
+
+    def test_invalid_record_never_writes(self):
+        s, api = self.session(NVML(current=367500))
+        path = self.pending(s, original_mw=1)
+        with patch.object(g, '_process_scope', return_value='local-scope'), patch.object(g, '_process_dead', return_value=True):
+            s._raise_power()
+        self.assertEqual(api.writes, [])
+        self.assertTrue(path.exists())
+
+    def test_failed_recovery_keeps_record(self):
+        s, api = self.session(NVML(current=367500))
+        path = self.pending(s)
+        api.fail_restore = True
+        with patch.object(g, '_process_scope', return_value='local-scope'), patch.object(g, '_process_dead', return_value=True):
+            s._raise_power()
+        self.assertEqual(api.writes, [350000])
+        self.assertEqual(api.current, 367500)
+        self.assertTrue(path.exists())
+
+    def test_file_lock_contention(self):
+        path = self.state / '.locks' / 'gpu.lock'
+        with g._lock_power_file(path):
+            code = "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import GPUOptimizer as g\ntry: g._lock_power_file(Path(sys.argv[2]))\nexcept OSError: sys.exit(0)\nsys.exit(1)"
+            result = subprocess.run([sys.executable, '-c', code, str(NODE_DIR), str(path)], capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        with g._lock_power_file(path):
+            self.assertTrue(path.exists())
 
 
 if __name__ == '__main__':

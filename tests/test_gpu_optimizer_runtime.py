@@ -106,6 +106,48 @@ class RuntimeTests(unittest.TestCase):
         a.kernels['flash'] = fail
         self.assertTrue(torch.equal(self.invoke(a), self.x))
 
+    def test_explicit_failure_cached(self):
+        a = self.attention('FlashAttention')
+        calls = []
+        def fail(*args, **kwargs):
+            calls.append(1)
+            raise NotImplementedError('unsupported shape')
+        a.kernels['flash'] = fail
+        self.invoke(a)
+        self.invoke(a)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(list(a.cache.values()), [None])
+
+    def test_explicit_oom_retries_after_cooldown(self):
+        a = self.attention('FlashAttention')
+        calls = []
+        def fail_once(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise torch.cuda.OutOfMemoryError('OOM')
+            return self.x + 1
+        a.kernels['flash'] = fail_once
+        with patch.object(g.time, 'monotonic', return_value=100.0):
+            self.assertTrue(torch.equal(self.invoke(a), self.x))
+            self.assertTrue(torch.equal(self.invoke(a), self.x))
+        with patch.object(g.time, 'monotonic', return_value=106.0):
+            self.assertTrue(torch.equal(self.invoke(a), self.x + 1))
+        self.assertEqual(len(calls), 2)
+
+    def test_telemetry_full_run_average(self):
+        s = g._NVMLSession(DEVICE, g._Settings('Monitor', 'Keep', True, 0, 82, False))
+        s.api, s.handle = NVML(temp=40), object()
+        for _ in range(1024):
+            s._poll()
+        s.api.temp = 80
+        for _ in range(1024):
+            s._poll()
+        self.assertEqual(s.sample_counts, [2048, 0, 0, 0])
+        self.assertEqual(s.sample_totals[0] / s.sample_counts[0], 60.0)
+        with self.assertLogs(g.log, level='INFO') as output:
+            s.__exit__(None, None, None)
+        self.assertIn('temperature: 60.0 C', ' '.join(output.output))
+
     def test_probe_oom_keeps_reference(self):
         a = self.attention()
         def candidate(*args, **kwargs):
