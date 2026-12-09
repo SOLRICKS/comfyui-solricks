@@ -65,7 +65,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(timer.call_count, 3)
 
     def test_default_no_nvml_session(self):
-        cfg = g._Settings('Optimize', 'Disabled', False, 0, 78, False)
+        cfg = g._Settings('Optimize', 'Disabled', False, False)
         runner = g._Sampler(cfg, D)
         call = Mock(return_value=42)
         with patch.object(g, '_NVMLSession') as nvml:
@@ -73,14 +73,14 @@ class Tests(unittest.TestCase):
             nvml.assert_not_called()
             call.assert_called_once_with(1, 2, 3, None, 5)
 
-    def test_monitor_ignores_power(self):
-        cfg = g._Settings('Monitor', 'Disabled', False, 5, 78, False)
+    def test_sampler_skips_nvml_without_telemetry(self):
+        cfg = g._Settings('Monitor', 'Disabled', False, False)
         with patch.object(g, '_NVMLSession') as nvml:
             self.assertEqual(g._Sampler(cfg, D)(lambda: 42), 42)
             nvml.assert_not_called()
 
     def test_rocm_no_nvml_session(self):
-        cfg = g._Settings('Optimize', 'Disabled', True, 5, 78, False)
+        cfg = g._Settings('Optimize', 'Disabled', True, False)
         with patch.object(g, '_is_hip', return_value=True), patch.object(g, '_NVMLSession') as nvml:
             self.assertEqual(g._Sampler(cfg, D)(lambda: 42), 42)
             nvml.assert_not_called()
