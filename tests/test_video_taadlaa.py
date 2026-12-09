@@ -143,17 +143,22 @@ class DLAARegressionTests(unittest.TestCase):
         for h, w in [(17, 25), (1, 9), (9, 1), (1, 1)]:
             image = torch.rand(1, 3, h, w)
             cache = {}
-            out = node._subpixel_edge_reconstruction(
-                image, self.net, 0, 1, grid_cache=cache
+            out = node_module.filters.subpixel_edge_reconstruction(
+                image, self.net, 0, 1, grid_cache=cache,
+                settings=node.settings
             )
             self.assertIs(out, image)
             self.assertEqual(len(cache), 0)
-            node._subpixel_edge_reconstruction(
-                image, self.net, 0, 1, grid_cache=cache
+            node_module.filters.subpixel_edge_reconstruction(
+                image, self.net, 0, 1, grid_cache=cache,
+                settings=node.settings
             )  # disabled pass stays allocation-free
         node.settings = {**node.settings, "detail_subpixel_sample_scale": 0.35}
         cache = {}
-        node._subpixel_edge_reconstruction(self.image, self.net, 0, 1, grid_cache=cache)
+        node_module.filters.subpixel_edge_reconstruction(
+            self.image, self.net, 0, 1, grid_cache=cache,
+            settings=node.settings
+        )
         grid = next(iter(cache.values()))
         theta = torch.eye(2, 3).unsqueeze(0)
         expected_grid = F.affine_grid(theta, self.image.shape, align_corners=False)
@@ -787,10 +792,10 @@ class RevisionTests(unittest.TestCase):
 
     def test_preset_dispatch_and_single_motion_measurement(self):
         passes = (
-            "_apply_detail_pass",
-            "_fine_line_aa",
-            "_specular_detail",
-            "_apply_texture_pass",
+            (self.node, "_apply_detail_pass"),
+            (node_module.filters, "fine_line_aa"),
+            (node_module.filters, "specular_detail"),
+            (self.node, "_apply_texture_pass"),
         )
         for preset, expected in (
             ("Performance", (0, 0, 0, 0)),
@@ -800,9 +805,9 @@ class RevisionTests(unittest.TestCase):
             with ExitStack() as stack:
                 calls = [
                     stack.enter_context(
-                        patch.object(self.node, fn, wraps=getattr(self.node, fn))
+                        patch.object(owner, fn, wraps=getattr(owner, fn))
                     )
-                    for fn in passes
+                    for owner, fn in passes
                 ]
                 self.node.execute(self.clip[:2], preset)
                 self.assertEqual(tuple(c.call_count for c in calls), expected, preset)
