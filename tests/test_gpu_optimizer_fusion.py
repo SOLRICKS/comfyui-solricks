@@ -12,6 +12,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'nodes'))
 import GPUOptimizer as g
+from fusion import h3, kernels
 
 
 def native(h, shift, scale, segments):
@@ -30,12 +31,12 @@ def reference_kernel(h, shift, scale, row):
 class FusionTests(unittest.TestCase):
     def setUp(self):
         self.device = torch.device('cpu')
-        self.fusion = g._H3Fusion(native, None, self.device)
+        self.fusion = h3._H3Fusion(native, None, self.device)
         self.fusion._launch = Mock(side_effect=reference_kernel)
         self.h = torch.randn(64, 512, dtype=torch.bfloat16)
         self.s = torch.randn(4, 512, dtype=torch.float32)
         self.c = torch.randn(4, 512, dtype=torch.float32)
-        self.ctx = patch.object(g, '_capturing', return_value=False)
+        self.ctx = patch.object(h3, '_capturing', return_value=False)
         self.ctx.start()
         self.addCleanup(self.ctx.stop)
 
@@ -156,7 +157,7 @@ class FusionTests(unittest.TestCase):
 
     @torch.no_grad()
     def test_capture_preserves_native(self):
-        with patch.object(g,'_capturing',return_value=True):
+        with patch.object(h3,'_capturing',return_value=True):
             self.fusion(self.h.clone(), self.s, self.c, [(0, 64, 0)])
         self.fusion._launch.assert_not_called()
 
@@ -215,6 +216,8 @@ class MiniMaxH3Model(torch.nn.Module):
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
         core = types.ModuleType('comfy.ldm.minimax.model')
+        self.addCleanup(setattr, MiniMaxH3Model, '__module__', MiniMaxH3Model.__module__)
+        MiniMaxH3Model.__module__ = core.__name__
         for fn in (DiTBlock.forward, _mod_scale_shift, _mod_row):
             old_module = fn.__module__
             fn.__module__ = core.__name__
@@ -257,10 +260,10 @@ class IntegrationTests(unittest.TestCase):
         self.ctx = patch.dict(sys.modules, modules)
         self.ctx.start()
         self.addCleanup(self.ctx.stop)
-        self.ctx2 = patch.object(g, '_installed', return_value=True)
+        self.ctx2 = patch.object(h3, '_installed', return_value=True)
         self.ctx2.start()
         self.addCleanup(self.ctx2.stop)
-        self.ctx3 = patch.object(g, '_load_modulation_kernel', return_value=object())
+        self.ctx3 = patch.object(h3, '_load_modulation_kernel', return_value=object())
         self.ctx3.start()
         self.addCleanup(self.ctx3.stop)
 
@@ -276,7 +279,7 @@ class IntegrationTests(unittest.TestCase):
         fn = self.model.object_patches['diffusion_model.blocks.0.forward']
         opts = self.model.model_options['transformer_options']
         ref = self.root.blocks[0](x.clone(), t_emb, segments, None, attention=lambda h, **kw: h + 1)
-        with patch.object(g, '_capturing', return_value=False):
+        with patch.object(h3, '_capturing', return_value=False):
             out = fn(x.clone(), t_emb, segments, None, transformer_options=opts, attention=attn)
             self.assertTrue(torch.equal(out, ref))
             self.assertEqual(fusion.calls, 2)
@@ -349,6 +352,7 @@ class IntegrationTests(unittest.TestCase):
     def test_unsupported_model_not_patched(self):
         self.model.root = torch.nn.Linear(2, 2)
         fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+        self.assertEqual(status, 'fusion=model unsupported')
         self.assertIsNone(fusion)
         self.assertFalse(self.model.object_patches)
 
@@ -367,7 +371,7 @@ class UpstreamCompatibilityTests(unittest.TestCase):
         block = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DiTBlock'), None)
         self.assertIsNotNone(block, 'ComfyUI DiTBlock missing')
         functions.update({n.name: n for n in block.body if isinstance(n, ast.FunctionDef) and n.name == 'forward'})
-        for name, expected in g._H3_SOURCE.items():
+        for name, expected in h3._H3_SOURCE.items():
             with self.subTest(function=name):
                 self.assertIn(name, functions)
                 self.assertEqual(g._source_tree(ast.unparse(functions[name])), expected,
@@ -379,8 +383,8 @@ class RealTritonTests(unittest.TestCase):
     @torch.inference_mode()
     def check_dtype(self,dtype):
         device = torch.device('cuda', torch.cuda.current_device())
-        kernel = g._load_modulation_kernel()
-        fusion = g._H3Fusion(native, kernel, device)
+        kernel = kernels._load_modulation_kernel()
+        fusion = h3._H3Fusion(native, kernel, device)
         rng = torch.Generator(device=device).manual_seed(7)
         h = torch.randn((103, 3072), device=device, dtype=dtype, generator=rng)
         table = torch.randn((12, 3072 * 6), device=device, dtype=torch.float32, generator=rng)

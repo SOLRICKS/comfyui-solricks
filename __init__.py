@@ -1,4 +1,7 @@
+import logging
+
 __version__ = "0.2.3"
+log = logging.getLogger("SOLRICKS")
 
 
 NODE_CLASS_MAPPINGS = {}
@@ -16,7 +19,7 @@ try:
 
 
 except Exception as e:
-    print(f"[SOLRICKS] VideoTAADLAA failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] VideoTAADLAA failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -29,7 +32,7 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(DETAIL_REFINER_NAMES)
 
 except Exception as e:
-    print(f"[SOLRICKS] VideoDetailRefiner failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] VideoDetailRefiner failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -42,7 +45,7 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(CINEMATIC_FX_NAMES)
 
 except Exception as e:
-    print(f"[SOLRICKS] VideoCinematicFX failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] VideoCinematicFX failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -55,7 +58,7 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(H3_UPSCALER_NAMES)
 
 except Exception as e:
-    print(f"[SOLRICKS] MiniMaxH3Upscaler failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] MiniMaxH3Upscaler failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -68,7 +71,7 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(GB10_NAMES)
 
 except Exception as e:
-    print(f"[SOLRICKS] GB10-Attn failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] GB10-Attn failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -81,10 +84,7 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(SAFETY_NAMES)
 
 except Exception as e:
-    print(
-        f"[SOLRICKS] Safety Checker failed to load: "
-        f"{type(e).__name__}: {e}"
-    )
+    log.error("[SOLRICKS] Safety Checker failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -97,7 +97,7 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(SHOT_REPAIR_NAMES)
 
 except Exception as e:
-    print(f"[SOLRICKS] Shot Repair failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] Shot Repair failed to load: %s: %s", type(e).__name__, e)
 
 
 try:
@@ -110,7 +110,9 @@ try:
     NODE_DISPLAY_NAME_MAPPINGS.update(GPU_OPTIMIZER_NAMES)
 
 except Exception as e:
-    print(f"[SOLRICKS] GPU Optimizer failed to load: {type(e).__name__}: {e}")
+    log.error("[SOLRICKS] GPU Optimizer failed to load: %s: %s", type(e).__name__, e)
 
 
-__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
+WEB_DIRECTORY = "./web"
+
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
