@@ -111,24 +111,60 @@ class GPUOptimizerTests(unittest.TestCase):
         setup.assert_not_called()
         settings = model.get_wrappers('sample', g._TAG)[0].settings
         self.assertTrue(settings.telemetry)
-        self.assertEqual(settings.temperature_limit, 82)
+        self.assertNotIn('temperature_limit', settings._fields)
 
-    def test_fixed_temperature_limit(self):
-        for mode in ('Optimize', 'Monitor'):
-            with self.subTest(mode=mode):
-                model = self.config(mode=mode)
-                settings = model.get_wrappers('sample', g._TAG)[0].settings
-                self.assertEqual(settings.temperature_limit, 82)
-
-    def test_optional_telemetry_and_temperature(self):
+    def test_optional_telemetry_and_legacy_temperature(self):
         m = self.config(collect_telemetry=True, power_temperature_limit_c=75)
         cfg = m.get_wrappers('sample', g._TAG)[0].settings
         self.assertTrue(cfg.telemetry)
-        self.assertEqual(cfg.temperature_limit, 75)
         self.assertFalse(self.config().get_wrappers('sample', g._TAG)[0].settings.telemetry)
         for value in (59, 83, True, 75.5):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.config(power_temperature_limit_c=value)
+            with self.subTest(value=value):
+                settings = self.config(power_temperature_limit_c=value).get_wrappers('sample', g._TAG)[0].settings
+                self.assertFalse(settings.telemetry)
+
+    def test_legacy_power_settings_are_ignored(self):
+        for mode in ('Optimize', 'Monitor'):
+            with self.subTest(mode=mode):
+                model = self.config(mode=mode, power_headroom_percent=10,
+                                    power_temperature_limit_c=75)
+                settings = model.get_wrappers('sample', g._TAG)[0].settings
+                self.assertEqual(settings.telemetry, mode == 'Monitor')
+                self.assertNotIn('power_headroom', settings._fields)
+                self.assertNotIn('temperature_limit', settings._fields)
+
+    def test_migration_check_without_telemetry(self):
+        with patch.object(g, '_warn_pending_power_recovery') as warn:
+            model = self.config(collect_telemetry=False)
+        warn.assert_called_once_with()
+        self.assertFalse(model.get_wrappers('sample', g._TAG)[0].settings.telemetry)
+
+    def test_migration_warning_in_status_and_ui(self):
+        message = 'Legacy power recovery record. Verify with nvidia-smi.'
+        with patch.object(g, '_warn_pending_power_recovery', return_value=message):
+            for mode in ('Optimize', 'Monitor'):
+                with self.subTest(mode=mode):
+                    result = self.node.execute(self.m, mode=mode)
+                    status = result['result'][1]
+                    self.assertIn('WARNING: ' + message, status)
+                    self.assertEqual(result['ui']['gpu_optimizer_status'], [status])
+
+    def test_migration_warning_on_early_return(self):
+        message = 'Legacy power recovery record. Verify with nvidia-smi.'
+        with patch.object(g, '_warn_pending_power_recovery', return_value=message):
+            with patch.object(g, '_device', return_value=None):
+                _, status = self.node.patch(self.m)
+                self.assertIn('WARNING: ' + message, status)
+                _, status = self.node.patch(self.m, dry_run=True)
+                self.assertIn('WARNING: ' + message, status)
+            _, status = self.node.patch(object())
+            self.assertIn('unsupported model patcher', status)
+            self.assertIn('WARNING: ' + message, status)
+
+    def test_no_migration_warning_in_normal_status(self):
+        with patch.object(g, '_warn_pending_power_recovery', return_value=''):
+            _, status = self.node.patch(self.m, mode='Monitor')
+        self.assertNotIn('WARNING:', status)
 
     def test_dry_run_does_not_patch_model(self):
         with patch.object(self.m, 'clone') as clone, patch.object(g, '_fusion_setup') as fusion, patch.object(g, '_attention_setup') as attention, patch.object(g, '_compile_setup') as compiler, patch.object(g, '_NVMLSession') as nvml:
@@ -136,6 +172,7 @@ class GPUOptimizerTests(unittest.TestCase):
         self.assertIs(result, self.m)
         self.assertIn('Dry run', status)
         self.assertIn('kernels not tested', status)
+        self.assertIn('board power unchanged', status)
         for mock in (clone, fusion, attention, compiler, nvml):
             mock.assert_not_called()
         self.assertFalse(self.m.wrappers)
@@ -370,47 +407,12 @@ class GPUOptimizerTests(unittest.TestCase):
             bar.update_absolute.assert_called_once_with(1, 1, 'external')
 
     def test_sampler_exact_args(self):
-        cfg = g._Settings('Monitor', 'Keep', False, 0, 78, False)
+        cfg = g._Settings('Monitor', 'Keep', False, False)
         sampler = g._Sampler(cfg, torch.device('cuda:0'))
         call = MagicMock(return_value=self.x)
         args = (1, 2, 3, None, 5)
         self.assertIs(sampler(call, *args, seed=12), self.x)
         call.assert_called_once_with(*args, seed=12)
-
-    def test_power_restore_on_error(self):
-        cfg = g._Settings('Optimize', 'Keep', False, 5, 78, False)
-        session = g._NVMLSession(torch.device('cuda:0'), cfg)
-        class Err(Exception):
-            pass
-        api = types.SimpleNamespace(NVMLError=Err, NVML_TEMPERATURE_GPU=0, nvmlShutdown=lambda: None)
-        limit = [350000]
-        api.nvmlDeviceGetPowerManagementLimit = lambda h: limit[0]
-        api.nvmlDeviceGetPowerManagementDefaultLimit = lambda h: 350000
-        api.nvmlDeviceGetPowerManagementLimitConstraints = lambda h: (100000, 400000)
-        api.nvmlDeviceGetTemperature = lambda h, x: 65
-        api.nvmlDeviceSetPowerManagementLimit = lambda h, p: limit.__setitem__(0, p)
-        import tempfile
-        def op():
-            session.api = api
-            session.handle = object()
-            session.identity = 'test-gpu'
-            return True
-        with tempfile.TemporaryDirectory() as state, patch.object(g, "_power_state_dir", return_value=Path(state)), patch.object(session,'_open',side_effect=op):
-            with self.assertRaisesRegex(RuntimeError,'sampler'):
-                with session:
-                    self.assertEqual(limit[0], 367500)
-                    raise RuntimeError('sampler')
-        self.assertEqual(limit[0], 350000)
-        self.assertFalse(session.locked)
-
-    def test_power_thermal_restore(self):
-        cfg = g._Settings('Optimize', 'Keep', False, 5, 78, False)
-        session = g._NVMLSession(torch.device('cuda:0'), cfg)
-        session.applied = 370000
-        session.original = 350000
-        with patch.object(session, '_temperature', return_value=79), patch.object(session, '_restore_power') as restore:
-            session._poll()
-            restore.assert_called_once()
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

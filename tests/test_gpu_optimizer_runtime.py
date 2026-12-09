@@ -1,5 +1,4 @@
 import sys
-import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -11,19 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE_DIR = ROOT / 'nodes' if (ROOT / 'nodes' / 'GPUOptimizer.py').is_file() else ROOT
 sys.path.insert(0, str(NODE_DIR))
 import GPUOptimizer as g
+from fusion import kernels
 from test_gpu_optimizer_legacy import Model, core
-from test_gpu_optimizer_regression import NVML, FakeError
+from test_gpu_optimizer_regression import NVML
 
 DEVICE = torch.device('cuda:0')
 
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        state = tempfile.TemporaryDirectory()
-        self.addCleanup(state.cleanup)
-        directory = patch.object(g, "_power_state_dir", return_value=Path(state.name))
-        directory.start()
-        self.addCleanup(directory.stop)
         for name, value in (('_eligible', True), ('_capturing', False), ('_compiling', False)):
             p = patch.object(g, name, return_value=value)
             p.start()
@@ -75,7 +70,7 @@ class RuntimeTests(unittest.TestCase):
     def test_fatal_error_overrides_recoverable_type(self):
         error = torch.cuda.OutOfMemoryError('illegal memory access; OOM')
         self.assertFalse(g._candidate_error(error))
-        self.assertFalse(g._triton_probe_error(error))
+        self.assertFalse(kernels._triton_probe_error(error))
         error = RuntimeError('No available kernel: misaligned address')
         self.assertFalse(g._candidate_error(error))
 
@@ -135,7 +130,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
     def test_telemetry_full_run_average(self):
-        s = g._NVMLSession(DEVICE, g._Settings('Monitor', 'Keep', True, 0, 82, False))
+        s = g._NVMLSession(DEVICE, g._Settings('Monitor', 'Keep', True, False))
         s.api, s.handle = NVML(temp=40), object()
         for _ in range(1024):
             s._poll()
@@ -158,14 +153,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(list(a.cache.values()), [None])
 
     def test_sampler_cancel_not_replayed(self):
-        cfg = g._Settings('Optimize', 'Disabled', False, 0, 78, False)
+        cfg = g._Settings('Optimize', 'Disabled', False, False)
         call = Mock(side_effect=KeyboardInterrupt())
         with self.assertRaises(KeyboardInterrupt):
             g._Sampler(cfg, DEVICE)(call, 1, 2, 3, None)
         call.assert_called_once()
 
     def test_sampler_changed_device_passes_through(self):
-        cfg = g._Settings('Optimize', 'Disabled', True, 5, 78, True)
+        cfg = g._Settings('Optimize', 'Disabled', True, True)
         model = types.SimpleNamespace(load_device=torch.device('cpu'))
         guider = types.SimpleNamespace(model_patcher=model)
         call = Mock(return_value=12)
@@ -175,7 +170,7 @@ class RuntimeTests(unittest.TestCase):
             sync.assert_not_called()
 
     def test_sampler_exit_on_failure(self):
-        cfg = g._Settings('Optimize', 'Disabled', True, 5, 78, False)
+        cfg = g._Settings('Optimize', 'Disabled', True, False)
         events = []
         class Session:
             def __enter__(self):
@@ -212,93 +207,6 @@ class RuntimeTests(unittest.TestCase):
     def test_missing_triton(self):
         with patch.object(g, '_installed', return_value=False):
             self.assertIn('unavailable', g._compile_setup(Model(), 'Inductor blocks', 'apply'))
-
-    def power_session(self, api, identity='test-gpu'):
-        cfg = g._Settings('Optimize', 'Disabled', False, 5, 78, False)
-        session = g._NVMLSession(DEVICE, cfg)
-        session.api, session.handle, session.identity = api, object(), identity
-        self.addCleanup(g._POWER_BLOCKED.discard, identity)
-        self.addCleanup(g.atexit.unregister, session._exit_restore)
-        self.addCleanup(session.__exit__, None, None, None)
-        return session
-
-    def test_failed_restore_blocks_next_increase(self):
-        api = NVML()
-        s = self.power_session(api)
-        s._raise_power()
-        api.fail_restore = True
-        s.__exit__(None, None, None)
-        self.assertIn(s.identity, g._POWER_BLOCKED)
-        api2 = NVML()
-        s2 = self.power_session(api2)
-        s2._raise_power()
-        self.assertEqual(api2.writes, [])
-
-    def test_restore_retries_transient_error(self):
-        api = NVML()
-        s = self.power_session(api)
-        s._raise_power()
-        original = api.nvmlDeviceSetPowerManagementLimit
-        first = True
-        def flaky(handle, value):
-            nonlocal first
-            if first:
-                first = False
-                raise FakeError('transient')
-            original(handle, value)
-        api.nvmlDeviceSetPowerManagementLimit = flaky
-        s.__exit__(None, None, None)
-        self.assertEqual(api.current, 350000)
-        self.assertNotIn(s.identity, g._POWER_BLOCKED)
-
-    def test_invalid_thermal_sensor_restores(self):
-        api = NVML()
-        s = self.power_session(api)
-        s._raise_power()
-        api.temp = float('nan')
-        s._poll()
-        self.assertEqual(api.current, 350000)
-
-    def test_close_is_idempotent(self):
-        api = NVML()
-        s = self.power_session(api)
-        s._raise_power()
-        s.__exit__(None, None, None)
-        s.__exit__(None, None, None)
-        self.assertEqual(api.writes, [367500, 350000])
-        self.assertFalse(s.locked)
-
-    def test_nvml_missing_function_and_internal_error(self):
-        api = NVML(); s = self.power_session(api)
-        self.assertIsNone(s._read('missing_function'))
-        api.nvmlDeviceGetTemperature = Mock(side_effect=AttributeError('internal bug'))
-        with self.assertRaisesRegex(AttributeError, 'internal bug'):
-            s._temperature()
-
-    def test_missing_power_setter_never_writes(self):
-        api = NVML(); s = self.power_session(api)
-        api.nvmlDeviceSetPowerManagementLimit = None
-        s._raise_power()
-        self.assertFalse(s.locked)
-        self.assertIsNone(s.recovery_file)
-        self.assertEqual(api.writes, [])
-
-    def test_unexpected_restore_error_keeps_record(self):
-        api = NVML(); s = self.power_session(api)
-        s._raise_power()
-        api.nvmlDeviceSetPowerManagementLimit = Mock(side_effect=AttributeError('internal bug'))
-        with self.assertRaisesRegex(AttributeError, 'internal bug'):
-            s.__exit__(None, None, None)
-        self.assertTrue(s.recovery_file.is_file())
-        self.assertIn(s.identity, g._POWER_BLOCKED)
-        self.assertFalse(s.locked)
-
-    def test_invalid_power_reading(self):
-        api = NVML(current=350000.0)
-        s = self.power_session(api)
-        s._raise_power()
-        self.assertEqual(api.writes, [])
-
 
 if __name__ == '__main__':
     unittest.main()

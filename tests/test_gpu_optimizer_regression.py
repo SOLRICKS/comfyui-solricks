@@ -1,13 +1,11 @@
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NODE_DIR = ROOT / "nodes" if (ROOT / "nodes" / "GPUOptimizer.py").is_file() else ROOT
-import copy, importlib.util, sys, types, unittest, uuid, tempfile
+import copy, sys, types, unittest, uuid
 from unittest.mock import patch, Mock
 import torch
-spec = importlib.util.spec_from_file_location('gpu_optimizer', str(NODE_DIR / 'GPUOptimizer.py'))
-g = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = g
-spec.loader.exec_module(g)
+sys.path.insert(0, str(NODE_DIR))
+import GPUOptimizer as g
 D = torch.device('cuda:0')
 class FakeError(Exception):
     pass
@@ -75,21 +73,6 @@ class Tests(unittest.TestCase):
         capture.start()
         self.addCleanup(capture.stop)
 
-    def session(self, api, power=5):
-        state = tempfile.TemporaryDirectory()
-        self.addCleanup(state.cleanup)
-        directory = patch.object(g, '_power_state_dir', return_value=Path(state.name))
-        directory.start()
-        self.addCleanup(directory.stop)
-        s = g._NVMLSession(D, g._Settings('Optimize', 'Disabled', False, power, 78, False))
-        s.api = api
-        s.handle = object()
-        s.identity = 'test-gpu'
-        self.addCleanup(g.atexit.unregister, s._exit_restore)
-        self.addCleanup(s.__exit__, None, None, None)
-        self.addCleanup(g._POWER_BLOCKED.discard, s.identity)
-        return s
-
     def test_uuid_raw(self):
         u = uuid.UUID('beff80a0-8231-4bf8-9d0c-1b4e23f8feab')
         self.assertEqual(g._nvml_uuid(u.bytes), 'GPU-' + str(u))
@@ -105,95 +88,6 @@ class Tests(unittest.TestCase):
     def test_uuid_invalid(self):
         with self.assertRaises(ValueError):
             g._nvml_uuid('bogus')
-
-    def test_power_cap_preserved(self):
-        api = NVML(current=300000)
-        s = self.session(api)
-        s._raise_power()
-        self.assertEqual(api.writes, [])
-
-    def test_power_default_base(self):
-        api = NVML(current=355000)
-        s = self.session(api)
-        s._raise_power()
-        self.assertEqual(api.current, 367500)
-        s._restore_power()
-        self.assertEqual(api.current, 355000)
-
-    def test_power_max(self):
-        api = NVML(maximum=360000)
-        s = self.session(api)
-        s._raise_power()
-        self.assertEqual(api.current, 360000)
-        s._restore_power()
-        self.assertEqual(api.current, 350000)
-
-    def test_power_rounding_rollback(self):
-        api = NVML()
-        api.rounded = True
-        s = self.session(api)
-        s._raise_power()
-        self.assertEqual(api.writes, [367500, 350000])
-        self.assertIsNone(s.applied)
-
-    def test_power_high_temperature(self):
-        api = NVML(temp=78)
-        s = self.session(api)
-        s._raise_power()
-        self.assertEqual(api.writes, [])
-
-    def test_power_thermal_restore(self):
-        api = NVML()
-        s = self.session(api)
-        s._raise_power()
-        api.temp = 79
-        s._poll()
-        self.assertEqual(api.current, 350000)
-
-    def test_power_82c_blocks_increase(self):
-        api = NVML(temp=82)
-        session = self.session(api)
-        session.settings = session.settings._replace(temperature_limit=82)
-        session._raise_power()
-        self.assertEqual(api.writes, [])
-
-    def test_power_82c_restores_at_boundary(self):
-        api = NVML(temp=81)
-        session = self.session(api)
-        session.settings = session.settings._replace(temperature_limit=82)
-        session._raise_power()
-        self.assertEqual(api.current, 367500)
-        session._poll()
-        self.assertEqual(api.current, 367500)
-        api.temp = 82
-        session._poll()
-        self.assertEqual(api.current, 350000)
-        self.assertIsNone(session.applied)
-
-    def test_power_external(self):
-        api = NVML()
-        s = self.session(api)
-        s._raise_power()
-        api.current = 300000
-        s._restore_power()
-        self.assertEqual(api.current, 300000)
-
-    def test_power_restore_failure(self):
-        api = NVML()
-        s = self.session(api)
-        s._raise_power()
-        api.fail_restore = True
-        s._restore_power()
-        self.assertIsNotNone(s.applied)
-        api.fail_restore = False
-        s._restore_power()
-        self.assertIsNone(s.applied)
-
-    def test_power_default_missing(self):
-        api = NVML(default=None)
-        s = self.session(api)
-        s._raise_power()
-        self.assertEqual(api.writes, [])
 
     def test_close_fp16(self):
         a = torch.ones(100, dtype=torch.float16)
@@ -283,7 +177,7 @@ class Tests(unittest.TestCase):
 
     def test_rocm_nvml_skipped(self):
         with patch.object(g,'_is_hip',return_value=True),patch.object(g._NVMLSession,'_open') as op:
-            with g._NVMLSession(D, g._Settings('Optimize', 'Disabled', True, 5, 78, False)):
+            with g._NVMLSession(D, g._Settings('Optimize', 'Disabled', True, False)):
                 pass
             op.assert_not_called()
 
@@ -348,7 +242,7 @@ class Tests(unittest.TestCase):
             self.assertIs(a(attention_pytorch, ref, ref, ref, 1), ref)
         self.assertEqual(list(a.cache.values()), [None])
 
-    def test_explicit_route_without_lock(self):
+    def test_explicit_kernel_runs_outside_lock(self):
         core = types.ModuleType('core')
         ref = torch.ones((1, 2, 64), dtype=torch.float16)
         def attention_pytorch(*args, **kwargs):
@@ -356,12 +250,11 @@ class Tests(unittest.TestCase):
         attention_pytorch.__module__ = core.__name__
         output = ref + 0.1
         def sage(*args, **kwargs):
+            self.assertFalse(a.lock.locked())
             return output
         with patch.object(torch.cuda,'get_device_capability',return_value=(8,6)):
             a = g._Attention(core, 'SageAttention (INT8)', D, {'sage': sage})
         with patch.object(g,'_eligible',return_value=True):
-            a.lock.acquire()
-            try:self.assertIs(a(attention_pytorch,ref,ref,ref,1),output)
-            finally:a.lock.release()
+            self.assertIs(a(attention_pytorch, ref, ref, ref, 1), output)
 if __name__ == '__main__':
     unittest.main(verbosity=2)
