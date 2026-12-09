@@ -69,7 +69,7 @@ if (typeof app?.registerExtension === "function") app.registerExtension({
                 const label = document.createElement("div");
                 Object.assign(label.style, {
                     fontSize: "11px",
-                    lineHeight: "20px",
+                    lineHeight: "16px",
                     color: "var(--input-text, #b8b8b8)",
                     opacity: "0.85",
                     whiteSpace: "nowrap",
@@ -81,10 +81,10 @@ if (typeof app?.registerExtension === "function") app.registerExtension({
                 const widget = this.addDOMWidget("gpu_optimizer_model_label", "custom", label, {
                     serialize: false,
                     hideOnZoom: true,
-                    margin: 4,
-                    getMinHeight: () => 20,
-                    getMaxHeight: () => 20,
-                    getHeight: () => 20,
+                    margin: 2,
+					getMinHeight: () => 24,
+					getMaxHeight: () => 24,
+					getHeight: () => 24,
                 });
                 if (!widget) return;
                 widget.serialize = false;
