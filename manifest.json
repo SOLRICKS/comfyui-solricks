@@ -1,6 +1,6 @@
 {
     "name": "ComfyUI-SOLRICKS",
-    "version": "0.2.3",
-    "description": "ComfyUI Video Anti-Aliasing Pack",
+    "version": "0.2.4",
+    "description": "ComfyUI tools for AI video processing, GPU inference optimization, and model-specific kernel fusion.",
     "author": "SOLRICKS"
 }
