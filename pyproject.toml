@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-solricks"
-description = "ComfyUI video anti-aliasing, detail refinement, cinematic effects, and MiniMax H3 upscaling"
-version = "0.2.3"
+description = "ComfyUI tools for AI video processing, GPU inference optimization, and model-specific kernel fusion."
+version = "0.2.4"
 license = { file = "LICENSE" }
 dependencies = []
 
