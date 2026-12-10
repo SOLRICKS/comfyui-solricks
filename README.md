@@ -108,22 +108,37 @@ For consecutive batches, use **Video Chunks**. Connect `state` to the next batch
 
 `Load Diffusion Model → LoRA → GPU Optimizer → Sampler`
 
-GPU inference optimization with automatic model detection, architecture-specific kernel fusion, adaptive attention, and runtime monitoring.
+GPU inference optimization with automatic model detection, architecture-specific kernel fusion, adaptive attention, GEMM autotuning, and memory scheduling.
 
 - **Multi-Model Fusion** — Custom Triton kernels for supported MiniMax H3, FLUX, Krea 2, Z-Image, Qwen-Image, Ideogram 4.0, and Stable Diffusion architectures.
-- **Adaptive Attention** — Preserves existing attention overrides.
+- **Adaptive Attention** — Evaluates compatible attention backends while preserving existing attention overrides.
+- **Adaptive GEMM** — Shape-specific kernel autotuning for supported FP32, FP16, BF16, INT8, and FP8 computation paths.
+- **Adaptive Memory Scheduler** — Adjusts native prefetch behavior according to available memory and runtime pressure.
+- **Adaptive Sparse Attention** — Experimental, opt-in reduction of attention computation with numerical validation and native fallback.
 - **Dynamic VRAM** — Retains ComfyUI's native memory management.
-- **Runtime Monitoring** — Reports sampling performance and GPU telemetry.
+- **Runtime Monitoring & Profiling** — Reports sampling performance, GPU telemetry, and optional kernel-level execution statistics.
 - **Automatic Model Detection** — Displays the detected model architecture directly on the node.
-- **Native Fallback** — Retains native computation when fusion is unavailable or incompatible.
+- **Native Fallback** — Retains native computation when an optimization is unavailable, incompatible, or fails validation.
 
-Supports NVIDIA CUDA GPUs, with limited functionality on AMD ROCm. Fusion activation depends on model architecture, runtime compatibility, and kernel validation.
+Supports NVIDIA CUDA GPUs, with limited functionality on AMD ROCm. Optimization availability and performance depend on GPU architecture, model compatibility, numerical validation, and runtime conditions.
 
 Start with **Optimize**. Use **Monitor** for performance diagnostics.
+
+**Nightly:** GPU Optimizer v0.6.0 introduces Adaptive GEMM, Memory Scheduler, experimental Sparse Attention, and Runtime Profiling. These features are available through the latest source code. Stable release users remain on v0.5.0.
 
 **Attention quality:** Keep **Adaptive dense** for automatic numerical validation and performance probing. Explicit attention modes bypass numerical probes; SageAttention (INT8) uses quantization and may change generation results or reduce visual quality. Use **Preserve** to retain the existing attention backend.
 
 > **Upgrade note:** Since v0.5.0, GPU Optimizer no longer modifies GPU power limits. Users upgrading from v0.4.x should verify their GPU power limits with `nvidia-smi` if power headroom was previously enabled.
+
+### Adaptive Sparse Attention
+
+<p align="center">
+  <img src="assets/sparse_attention.png" width="650" alt="Dense vs Sparse Attention">
+</p>
+
+<p align="center">
+  <sub>Illustrative comparison of dense and sparse attention computation. Actual sparsity and performance depend on runtime validation.</sub>
+</p>
 
 ---
 
