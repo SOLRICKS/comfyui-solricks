@@ -21,11 +21,11 @@ from safetensors import SafetensorError
 from safetensors.torch import load_file
 
 if __package__:
-    from . import filters
-    from .config import INTERNAL_TUNING, NODE_DEFAULTS
-    from .filters import ImageFeatures, image_features, pixel_grid, rgb_luma
-    from .model import DLAANet
-    from .presets import (
+    from .taa_dlaa import filters
+    from .taa_dlaa.config import INTERNAL_TUNING, NODE_DEFAULTS
+    from .taa_dlaa.filters import ImageFeatures, image_features, pixel_grid, rgb_luma
+    from .taa_dlaa.model import DLAANet
+    from .taa_dlaa.presets import (
         AUTO_BALANCED,
         AUTO_MOTION,
         AUTO_STATIC,
@@ -34,15 +34,15 @@ if __package__:
         PRESETS,
         TEXTURE_PRESETS,
     )
-    from .taa import TAAState
-    from .utils import clamp01
+    from .taa_dlaa.taa import TAAState
+    from .taa_dlaa.utils import clamp01
 else:
     # Support direct imports in standalone validation scripts.
-    import filters
-    from config import INTERNAL_TUNING, NODE_DEFAULTS
-    from filters import ImageFeatures, image_features, pixel_grid, rgb_luma
-    from model import DLAANet
-    from presets import (
+    from taa_dlaa import filters
+    from taa_dlaa.config import INTERNAL_TUNING, NODE_DEFAULTS
+    from taa_dlaa.filters import ImageFeatures, image_features, pixel_grid, rgb_luma
+    from taa_dlaa.model import DLAANet
+    from taa_dlaa.presets import (
         AUTO_BALANCED,
         AUTO_MOTION,
         AUTO_STATIC,
@@ -51,8 +51,8 @@ else:
         PRESETS,
         TEXTURE_PRESETS,
     )
-    from taa import TAAState
-    from utils import clamp01
+    from taa_dlaa.taa import TAAState
+    from taa_dlaa.utils import clamp01
 
 try:
     import comfy.model_management as mm
@@ -76,7 +76,7 @@ log = logging.getLogger("VideoTAADLAA")
 
 
 def load_checkpoint(stem: str) -> DLAANet:
-    directory = Path(__file__).resolve().parent
+    directory = Path(__file__).resolve().parent / "taa_dlaa"
     path = directory / f"{stem}.safetensors"
     if path.is_file():
         weights = load_file(str(path), device="cpu")
@@ -850,6 +850,9 @@ class VideoTAADLAA:
             if preset == "Photo":
                 return self.settings["photo_edge_aa_strength"]
             return 0.0
+
+        if preset == "Balanced":
+            return self.settings["balanced_edge_aa_strength"]
 
         if preset == "Detail":
             return self.settings["detail_edge_aa_strength"]
