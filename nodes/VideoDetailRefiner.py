@@ -17,11 +17,11 @@ except ImportError:  # ComfyUI normally includes safetensors, but keep import sa
 
 
 try:
-    from .model import DLAANet
-    from .utils import rgb_luma, clamp01
+    from .taa_dlaa.model import DLAANet
+    from .taa_dlaa.utils import rgb_luma, clamp01
 except ImportError:
-    from model import DLAANet
-    from utils import rgb_luma, clamp01
+    from taa_dlaa.model import DLAANet
+    from taa_dlaa.utils import rgb_luma, clamp01
 
 
 try:
@@ -265,7 +265,7 @@ class VideoDetailRefiner:
             if key in self.model_cache:
                 return self.model_cache[key]
 
-            base_path = os.path.dirname(os.path.realpath(__file__))
+            base_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "taa_dlaa")
             safetensors_path = os.path.join(base_path, "DLAATexture.safetensors")
             pth_path = os.path.join(base_path, "DLAATexture.pth")
 
