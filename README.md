@@ -130,16 +130,6 @@ Start with **Optimize**. Use **Monitor** for performance diagnostics.
 
 > **Upgrade note:** Since v0.5.0, GPU Optimizer no longer modifies GPU power limits. Users upgrading from v0.4.x should verify their GPU power limits with `nvidia-smi` if power headroom was previously enabled.
 
-### Adaptive Sparse Attention
-
-<p align="center">
-  <img src="assets/sparse_attention.png" width="650" alt="Dense vs Sparse Attention">
-</p>
-
-<p align="center">
-  <sub>Illustrative comparison of dense and sparse attention computation. Actual sparsity and performance depend on runtime validation.</sub>
-</p>
-
 ---
 
 ## GB10-Attn
