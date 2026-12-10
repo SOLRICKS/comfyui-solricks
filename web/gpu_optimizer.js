@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 SOLRICKS
 // GPU Optimizer
+// Local UI extension for model identification and legacy widget compatibility.
 
 import { app } from "../../scripts/app.js";
 
