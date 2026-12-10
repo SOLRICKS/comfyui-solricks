@@ -38,18 +38,18 @@ class ModelInfoTests(unittest.TestCase):
         ):
             with self.subTest(model=cls):
                 config = type(cls, (), {'__module__': 'comfy.supported_models'})()
-                self.assertEqual(g._model_label(model_with(config=config)), label)
+                self.assertEqual(g.runtime._model_label(model_with(config=config)), label)
 
     def test_root_class_fallback(self):
         root = type('MiniMaxH3ImageModel', (), {'__module__': 'comfy.ldm.minimax.model'})()
-        self.assertEqual(g._model_label(model_with(root=root)), 'MiniMax H3 Image')
+        self.assertEqual(g.runtime._model_label(model_with(root=root)), 'MiniMax H3 Image')
 
     def test_unknown_root(self):
         class OtherModel:
             pass
-        self.assertEqual(g._model_label(model_with(root=OtherModel())), 'OtherModel')
-        self.assertEqual(g._model_label(model_with()), 'Unknown')
-        self.assertEqual(g._model_label(object()), 'Unknown')
+        self.assertEqual(g.runtime._model_label(model_with(root=OtherModel())), 'OtherModel')
+        self.assertEqual(g.runtime._model_label(model_with()), 'Unknown')
+        self.assertEqual(g.runtime._model_label(object()), 'Unknown')
 
     def test_ui_does_not_change_outputs(self):
         config = type('Krea2', (), {'__module__': 'comfy.supported_models'})()
@@ -67,7 +67,7 @@ class ModelInfoTests(unittest.TestCase):
     def test_dry_run_reports_model_without_cuda(self):
         config = type('Flux2', (), {'__module__': 'comfy.supported_models'})()
         model = model_with(config=config)
-        with patch.object(g, '_device', return_value=None):
+        with patch.object(g.runtime, '_device', return_value=None):
             output = g.GPUOptimizer().execute(model, dry_run=True, power_headroom_percent=10)
         self.assertIs(output['result'][0], model)
         self.assertIn('board power unchanged', output['result'][1])

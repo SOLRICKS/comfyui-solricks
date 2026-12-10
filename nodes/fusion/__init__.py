@@ -2,8 +2,11 @@
 # Copyright (c) 2026 SOLRICKS
 # GPU Optimizer
 
+"""Model-specific exact fusion adapters and shared patch utilities."""
+
 import ast
 import functools
+import hashlib
 import importlib
 import inspect
 import logging
@@ -37,12 +40,34 @@ def _source_tree(source):
     return ast.dump(tree, include_attributes=False)
 
 
+def _source_digest(source):
+    tree = ast.parse(textwrap.dedent(source))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and ast.get_docstring(node) is not None:
+            node.body.pop(0)
+
+    def canonical(node):
+        if isinstance(node, ast.AST):
+            return (type(node).__name__, tuple((name, canonical(value))
+                    for name, value in ast.iter_fields(node) if name != "type_params" or value))
+        if isinstance(node, list):
+            return tuple(canonical(value) for value in node)
+        return node
+
+    return "sha256:" + hashlib.sha256(repr(canonical(tree)).encode()).hexdigest()
+
+
+def _source_reference(source):
+    return source if source.startswith("sha256:") else _source_tree(source)
+
+
 def _source_matches(fn, expected, module):
     if (not inspect.isfunction(fn) or getattr(fn, "__wrapped__", None) is not None
             or fn.__module__ != module):
         return False
     try:
-        return _source_tree(inspect.getsource(fn)) == expected
+        source = inspect.getsource(fn)
+        return (_source_digest(source) if expected.startswith("sha256:") else _source_tree(source)) == expected
     except (OSError, TypeError, SyntaxError):
         return False
 
@@ -57,17 +82,21 @@ def _fusion_setup(model, device):
     except (AttributeError, KeyError, TypeError):
         root = None
     family = _FAMILIES.get(type(root).__module__)
-    if family is not None:
-        try:
+    try:
+        if family is not None:
             adapter = importlib.import_module("." + family, __name__)
             return adapter.setup(model, root, device)
-        except (ImportError, OSError) as error:
-            log.info("[GPU Optimizer] %s API: %s", family, error)
-            return None, f"fusion={family} API unavailable"
-    if any(cls.__module__ == "comfy.ldm.minimax.model" for cls in type(root).__mro__):
-        from .h3 import _h3_setup
+        if any(cls.__module__ == "comfy.ldm.minimax.model" for cls in type(root).__mro__):
+            from .h3 import _h3_setup
 
-        return _h3_setup(model, device)
+            return _h3_setup(model, device)
+    except Exception as error:
+        if kernels._fatal_cuda_error(error):
+            raise
+        # Model-specific fusion is optional; API drift must leave the native model intact.
+        label = family or "H3"
+        log.info("[GPU Optimizer] %s fusion setup unavailable: %s: %s", label, type(error).__name__, error)
+        return None, f"fusion={label} API unavailable"
     return None, "fusion=model unsupported"
 
 
@@ -108,6 +137,41 @@ def _plain_silu(layer):
             and not torch.nn.modules.module._global_forward_pre_hooks)
 
 
+def _pointwise_equal(op, candidate, reference):
+    if (candidate.shape != reference.shape or candidate.dtype != reference.dtype
+            or candidate.device != reference.device or candidate.stride() != reference.stride()):
+        return False
+    if op < 3:
+        return torch.equal(candidate, reference)
+    # Compare the representation, including signed zeros and subnormal values.
+    if candidate.stride(-1) != 1:
+        return False
+    bits = torch.int32 if candidate.dtype == torch.float32 else torch.int16
+    return torch.equal(candidate.view(bits), reference.view(bits))
+
+
+def _broadcast_operand(x, value):
+    return value.unsqueeze(0) if type(x) is torch.Tensor and type(value) is torch.Tensor and x.ndim == 3 and value.ndim == 2 else value
+
+
+def _gated_residual(fusion, x, gate, hidden, *, inplace=False):
+    gate, hidden = _broadcast_operand(x, gate), _broadcast_operand(x, hidden)
+    native = lambda: x + gate * hidden
+    if inplace:
+        return fusion(3, native, x, gate, hidden, inplace=True)
+    return fusion(3, native, x, gate, hidden)
+
+
+def _scale_shift(fusion, x, scale, shift):
+    scale, shift = _broadcast_operand(x, scale), _broadcast_operand(x, shift)
+    return fusion(4, lambda: (1 + scale) * x + shift, x, scale, shift)
+
+
+def _scale(fusion, x, scale):
+    scale = _broadcast_operand(x, scale)
+    return fusion(5, lambda: x * (1 + scale), x, scale)
+
+
 class _PointwiseFusion:
     def __init__(self, label, device, kernel):
         self.label = label
@@ -121,8 +185,17 @@ class _PointwiseFusion:
     def snapshot(self):
         return self.calls, self.elements, self.skipped
 
+    def stats_snapshot(self) -> tuple[int, int, int]:
+        return self.snapshot()
+
+    def log_stats(self, before: tuple[int, int, int]) -> str:
+        calls, elements, skipped = (a - b for a, b in zip(self.snapshot(), before))
+        log.debug("[GPU Optimizer] %s: %d fused calls, %.1fM elements, %d native calls",
+                  self.label, calls, elements / 1e6, skipped)
+        return f"{self.label}: {calls} fused, {skipped} native"
+
     def _eligible(self, op, x, y, z):
-        if op not in (0, 1, 2) or (op == 2) != (z is not None):
+        if op not in (0, 1, 2, 3, 4, 5) or (op in (2, 3, 4)) != (z is not None):
             return False
         tensors = (x, y) if z is None else (x, y, z)
         if (type(x) is not torch.Tensor or x.ndim not in (2, 3)
@@ -130,7 +203,8 @@ class _PointwiseFusion:
                 or x.shape[-1] % 8 or torch.is_grad_enabled() or kernels._compiling()
                 or torch.is_autocast_enabled()):
             return False
-        if x.device != self.device or x.dtype not in (torch.float16, torch.bfloat16):
+        dtypes = (torch.float16, torch.bfloat16, torch.float32) if op >= 3 else (torch.float16, torch.bfloat16)
+        if x.device != self.device or x.dtype not in dtypes:
             return False
         for t in tensors:
             if (type(t) is not torch.Tensor or t.device != x.device or t.dtype != x.dtype
@@ -140,7 +214,9 @@ class _PointwiseFusion:
                 return False
             if op < 2 and t.shape != x.shape:
                 return False
-            if op == 2 and (x.ndim != 3 or any(a not in (1, b) for a, b in zip(t.shape, x.shape))):
+            if op == 2 and x.ndim != 3:
+                return False
+            if op >= 2 and any(a not in (1, b) for a, b in zip(t.shape, x.shape)):
                 return False
         return not kernels._capturing(self.device)
 
@@ -156,14 +232,27 @@ class _PointwiseFusion:
             end.synchronize()
             return out, start.elapsed_time(end)
 
-    def __call__(self, op, native, x, y, z=None):
-        if not self._eligible(op, x, y, z):
+    def __call__(self, op, native, x, y, z=None, *, inplace=False):
+        def fallback():
+            return x.add_(y * z) if inplace else native()
+
+        if (not self._eligible(op, x, y, z)
+                or (inplace and (op != 3 or not x.is_contiguous()
+                    or not x.is_inference() or not torch.is_inference_mode_enabled()
+                    or any(t.untyped_storage().data_ptr() == x.untyped_storage().data_ptr()
+                           for t in (y, z))))):
             self.skipped += 1
-            return native()
+            return fallback()
         tensors = (x, y) if z is None else (x, y, z)
-        key = (op, x.dtype, tuple((tuple(t.shape), tuple(t.stride())) for t in tensors))
+        key = (op, x.dtype, tuple((tuple(t.shape), tuple(t.stride())) for t in tensors), inplace)
         if key in self.cache:
             if self.cache[key]:
+                if inplace:
+                    # Do not replay an in-place operation after a failed launch.
+                    kernels._pointwise_launch(self.kernel, op, x, y, z, out=x)
+                    self.calls += 1
+                    self.elements += x.numel()
+                    return x
                 try:
                     out = self._launch(op, x, y, z)
                 except Exception as error:
@@ -176,36 +265,48 @@ class _PointwiseFusion:
                     self.elements += x.numel()
                     return out
             self.skipped += 1
-            return native()
+            return fallback()
         # Do not keep full-sized probe buffers when VRAM is tight.
         size = x.numel() * x.element_size()
         if self.probes >= 8 or len(self.cache) >= 64:
             self.skipped += 1
-            return native()
+            return fallback()
         if size > 128 * 1024**2:
             self.cache[key] = False
             self.skipped += 1
-            return native()
+            return fallback()
         free, _ = torch.cuda.mem_get_info(self.device)
-        if free < max(256 * 1024**2, 4 * size):
+        if free < max(256 * 1024**2, (5 if inplace else 4) * size):
             self.skipped += 1
-            return native()
+            return fallback()
         self.probes += 1
         self.cache[key] = False
         reference = native()
+
+        def candidate_call(work=None):
+            if inplace:
+                return kernels._pointwise_launch(self.kernel, op, work, y, z, out=work)
+            return self._launch(op, x, y, z)
+
         try:
-            candidate = self._launch(op, x, y, z)
-            exact = (candidate.stride() == reference.stride()
-                     and torch.equal(candidate, reference))
+            candidate = candidate_call(x.clone() if inplace else None)
+            exact = _pointwise_equal(op, candidate, reference)
             del candidate
             if exact:
                 base_times, fused_times = [], []
                 for _ in range(2):
-                    result, ms = self._timed(native)
+                    if inplace:
+                        work = x.clone()
+                        result, ms = self._timed(lambda: work.add_(y * z))
+                        del work
+                    else:
+                        result, ms = self._timed(native)
                     del result
                     base_times.append(ms)
-                    result, ms = self._timed(lambda: self._launch(op, x, y, z))
-                    exact = torch.equal(result, reference)
+                    work = x.clone() if inplace else None
+                    result, ms = self._timed(lambda: candidate_call(work))
+                    exact = _pointwise_equal(op, result, reference)
+                    del work
                     del result
                     if not exact:
                         break
@@ -217,10 +318,10 @@ class _PointwiseFusion:
             if not kernels._triton_probe_error(error):
                 raise
             log.info("[GPU Optimizer] %s fusion probe: %s", self.label, error)
-        log.info("[GPU Optimizer] %s %s: %s", self.label, tuple(x.shape),
+        log.debug("[GPU Optimizer] %s %s: %s", self.label, tuple(x.shape),
                  "exact and faster" if self.cache[key] else "native kernel retained")
         self.skipped += 1
-        return reference
+        return x.copy_(reference) if inplace else reference
 
 
 def _setup_pointwise(model, root, device, label, specs):
@@ -233,7 +334,7 @@ def _setup_pointwise(model, root, device, label, specs):
     checked = []
     for cls, method, source, optimized, *conditions in specs:
         original = getattr(cls, method, None)
-        if not isinstance(cls, type) or not _source_matches(original, _source_tree(source), cls.__module__):
+        if not isinstance(cls, type) or not _source_matches(original, _source_reference(source), cls.__module__):
             continue
         namespace = original.__globals__
         if ("F" in original.__code__.co_names and namespace.get("F") is not torch.nn.functional

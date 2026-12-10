@@ -20,18 +20,18 @@ DEVICE = torch.device('cuda:0')
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         for name, value in (('_eligible', True), ('_capturing', False), ('_compiling', False)):
-            p = patch.object(g, name, return_value=value)
+            p = patch.object(g.compute, name, return_value=value)
             p.start()
             self.addCleanup(p.stop)
         self.x = torch.ones(1, 2, 64, dtype=torch.float16)
 
     def attention(self, mode='Adaptive dense'):
         with patch.object(torch.cuda, 'get_device_capability', return_value=(8, 6)):
-            return g._Attention(core, mode, DEVICE, {'flash': Mock()})
+            return g.compute._Attention(core, mode, DEVICE, {'flash': Mock()})
 
     def cached(self, candidate):
         a = self.attention()
-        key = g._signature(core.attention_basic, self.x, self.x, self.x, 1, False, False, None)
+        key = g.compute._signature(core.attention_basic, self.x, self.x, self.x, 1, False, False, None)
         a.cache[key] = candidate
         return a, key
 
@@ -69,10 +69,10 @@ class RuntimeTests(unittest.TestCase):
 
     def test_fatal_error_overrides_recoverable_type(self):
         error = torch.cuda.OutOfMemoryError('illegal memory access; OOM')
-        self.assertFalse(g._candidate_error(error))
+        self.assertFalse(g.compute._candidate_error(error))
         self.assertFalse(kernels._triton_probe_error(error))
         error = RuntimeError('No available kernel: misaligned address')
-        self.assertFalse(g._candidate_error(error))
+        self.assertFalse(g.compute._candidate_error(error))
 
     def test_unrelated_runtime_error_propagates(self):
         a, _ = self.cached(Mock(side_effect=RuntimeError('unexpected internal bug')))
@@ -82,14 +82,14 @@ class RuntimeTests(unittest.TestCase):
     def test_capture_bypasses_cached_kernel(self):
         candidate = Mock(return_value=self.x + 1)
         a, _ = self.cached(candidate)
-        with patch.object(g, '_capturing', return_value=True):
+        with patch.object(g.compute, '_capturing', return_value=True):
             self.assertTrue(torch.equal(self.invoke(a), self.x))
         candidate.assert_not_called()
 
     def test_compiling_bypasses_adaptive_cache(self):
         candidate = Mock(return_value=self.x + 1)
         a, _ = self.cached(candidate)
-        with patch.object(g, '_compiling', return_value=True):
+        with patch.object(g.compute, '_compiling', return_value=True):
             self.assertTrue(torch.equal(self.invoke(a), self.x))
         candidate.assert_not_called()
 
@@ -122,15 +122,15 @@ class RuntimeTests(unittest.TestCase):
                 raise torch.cuda.OutOfMemoryError('OOM')
             return self.x + 1
         a.kernels['flash'] = fail_once
-        with patch.object(g.time, 'monotonic', return_value=100.0):
+        with patch.object(g.compute.time, 'monotonic', return_value=100.0):
             self.assertTrue(torch.equal(self.invoke(a), self.x))
             self.assertTrue(torch.equal(self.invoke(a), self.x))
-        with patch.object(g.time, 'monotonic', return_value=106.0):
+        with patch.object(g.compute.time, 'monotonic', return_value=106.0):
             self.assertTrue(torch.equal(self.invoke(a), self.x + 1))
         self.assertEqual(len(calls), 2)
 
     def test_telemetry_full_run_average(self):
-        s = g._NVMLSession(DEVICE, g._Settings('Monitor', 'Keep', True, False))
+        s = g.runtime._NVMLSession(DEVICE, g.runtime._Settings('Monitor', 'Keep', True, False))
         s.api, s.handle = NVML(temp=40), object()
         for _ in range(1024):
             s._poll()
@@ -152,35 +152,81 @@ class RuntimeTests(unittest.TestCase):
             self.assertTrue(torch.equal(self.invoke(a), self.x))
         self.assertEqual(list(a.cache.values()), [None])
 
+    def test_sampler_emits_one_info_summary_per_run(self):
+        from fusion.h3 import _H3Fusion
+        import h3_reuse
+        runtime = g.runtime
+        cfg = runtime._Settings('Optimize', 'Disabled', False, False)
+        fusion = _H3Fusion(None, None, DEVICE)
+        tuner = runtime.quantized_gemm.GemmTuner(DEVICE, type(None), None, None, owner='owner')
+        policy = types.SimpleNamespace()
+        policy.new_session = lambda: h3_reuse.Session(policy)
+        memory = object()
+        model = types.SimpleNamespace(patches_uuid='owner')
+        guider = types.SimpleNamespace(model_patcher=model)
+        sampler = runtime._Sampler(cfg, DEVICE, fusion, tuner, memory, policy)
+
+        def executor(*args):
+            state = runtime.residual_reuse._ACTIVE.get()
+            state.reused, state.skipped, state.forwards = 2, 9, 6
+            state.reasons['warmup'] = 2
+            state.anchors[0] = object()
+            mem = runtime.memory_scheduler._ACTIVE.get()
+            mem[2:5] = [0, 6, 4854 * 1024**2]
+            tuner.native_calls += 1194
+            tuner.probes += 3
+            fusion.calls += 1746
+            fusion.row_tiled_calls += 582
+            return state
+
+        with patch.object(sampler, '_device_changed', return_value=False):
+            for _ in range(2):
+                with self.assertLogs('GPUOptimizer', level='DEBUG') as records:
+                    state = sampler(executor, guider)
+                info = [r.getMessage() for r in records.records if r.levelname == 'INFO']
+                self.assertEqual(len(info), 1)
+                for part in ('Sampling ', 'Fast: 2/6 reused forwards, 9 blocks skipped',
+                             'Memory: 6 native, 0 pressure-limited, min 4854 MiB',
+                             'GEMM: 0 tuned, 1194 native, 3 probes',
+                             'H3: 1746 fused, 582 row-tiled, 0 native'):
+                    self.assertIn(part, info[0])
+                self.assertTrue(any('Fast native reasons: warmup=2' in r.getMessage()
+                                    for r in records.records if r.levelname == 'DEBUG'))
+                self.assertFalse(state.anchors)
+                self.assertIsNone(runtime.residual_reuse._ACTIVE.get())
+                self.assertIsNone(runtime.memory_scheduler._ACTIVE.get())
+                self.assertIsNone(runtime.quantized_gemm._ACTIVE.get())
+                self.assertFalse(tuner.lock.locked())
+
     def test_sampler_cancel_not_replayed(self):
-        cfg = g._Settings('Optimize', 'Disabled', False, False)
+        cfg = g.runtime._Settings('Optimize', 'Disabled', False, False)
         call = Mock(side_effect=KeyboardInterrupt())
         with self.assertRaises(KeyboardInterrupt):
-            g._Sampler(cfg, DEVICE)(call, 1, 2, 3, None)
+            g.runtime._Sampler(cfg, DEVICE)(call, 1, 2, 3, None)
         call.assert_called_once()
 
     def test_sampler_changed_device_passes_through(self):
-        cfg = g._Settings('Optimize', 'Disabled', True, True)
+        cfg = g.runtime._Settings('Optimize', 'Disabled', True, True)
         model = types.SimpleNamespace(load_device=torch.device('cpu'))
         guider = types.SimpleNamespace(model_patcher=model)
         call = Mock(return_value=12)
-        with patch.object(g, '_NVMLSession') as nvml, patch.object(torch.cuda, 'synchronize') as sync:
-            self.assertEqual(g._Sampler(cfg, DEVICE)(call, guider), 12)
+        with patch.object(g.runtime, '_NVMLSession') as nvml, patch.object(torch.cuda, 'synchronize') as sync:
+            self.assertEqual(g.runtime._Sampler(cfg, DEVICE)(call, guider), 12)
             nvml.assert_not_called()
             sync.assert_not_called()
 
     def test_sampler_exit_on_failure(self):
-        cfg = g._Settings('Optimize', 'Disabled', True, False)
+        cfg = g.runtime._Settings('Optimize', 'Disabled', True, False)
         events = []
         class Session:
             def __enter__(self):
                 events.append('enter')
             def __exit__(self, kind, value, tb):
                 events.append(kind)
-        with patch.object(g, '_NVMLSession', return_value=Session()), patch.object(g, '_is_hip', return_value=False):
+        with patch.object(g.runtime, '_NVMLSession', return_value=Session()), patch.object(g.runtime, '_is_hip', return_value=False):
             call = Mock(side_effect=torch.cuda.OutOfMemoryError('OOM'))
             with self.assertRaises(torch.cuda.OutOfMemoryError):
-                g._Sampler(cfg, DEVICE)(call)
+                g.runtime._Sampler(cfg, DEVICE)(call)
         self.assertEqual(events, ['enter', torch.cuda.OutOfMemoryError])
         call.assert_called_once()
 
@@ -193,20 +239,20 @@ class RuntimeTests(unittest.TestCase):
         native = Mock(side_effect=error_type('compile failed'))
         def setup(**kwargs):
             m = kwargs['model']
-            m.add_wrapper_with_key('apply', g._COMPILE, native)
-            m.model_options[g._COMPILE_OPTIONS] = {}
+            m.add_wrapper_with_key('apply', g.compute._COMPILE, native)
+            m.model_options[g.compute._COMPILE_OPTIONS] = {}
         helper.set_torch_compile_wrapper = setup
-        with patch.dict(sys.modules, {'comfy_api': package, 'comfy_api.torch_helpers': helper, 'torch._inductor': types.SimpleNamespace(list_options=lambda: ['triton.cudagraphs'])}), patch.object(g, '_installed', return_value=True):
-            self.assertIn('target(s)', g._compile_setup(model, 'Inductor blocks', 'apply'))
+        with patch.dict(sys.modules, {'comfy_api': package, 'comfy_api.torch_helpers': helper, 'torch._inductor': types.SimpleNamespace(list_options=lambda: ['triton.cudagraphs'])}), patch.object(g.compute, '_installed', return_value=True):
+            self.assertIn('target(s)', g.compute._compile_setup(model, 'Inductor blocks', 'apply'))
         call = Mock()
         with self.assertRaises(error_type):
-            model.get_wrappers('apply', g._COMPILE)[0](call, self.x)
+            model.get_wrappers('apply', g.compute._COMPILE)[0](call, self.x)
         native.assert_called_once()
         call.assert_not_called()
 
     def test_missing_triton(self):
-        with patch.object(g, '_installed', return_value=False):
-            self.assertIn('unavailable', g._compile_setup(Model(), 'Inductor blocks', 'apply'))
+        with patch.object(g.compute, '_installed', return_value=False):
+            self.assertIn('unavailable', g.compute._compile_setup(Model(), 'Inductor blocks', 'apply'))
 
 if __name__ == '__main__':
     unittest.main()

@@ -29,7 +29,7 @@ class EligibilityTests(unittest.TestCase):
         args = dict(core=core, q=self.q, k=self.k, v=self.k, heads=2, mask=None,
                     precision=None, reshape=False, kwargs={}, device=self.device)
         args.update(changes)
-        return g._eligible(**args)
+        return g.compute._eligible(**args)
 
     def test_valid_dense_and_reshaped(self):
         self.assertTrue(self.eligible())
@@ -57,9 +57,9 @@ class EligibilityTests(unittest.TestCase):
 
     def test_transformer_read_does_not_mutate_model(self):
         model = types.SimpleNamespace(model_options={})
-        self.assertEqual(g._transformer(model, create=False), {})
+        self.assertEqual(g.compute._transformer(model, create=False), {})
         self.assertEqual(model.model_options, {})
-        self.assertIs(g._transformer(model), model.model_options['transformer_options'])
+        self.assertIs(g.compute._transformer(model), model.model_options['transformer_options'])
 
 
 class AttentionConcurrencyTests(unittest.TestCase):
@@ -75,20 +75,23 @@ class AttentionConcurrencyTests(unittest.TestCase):
             if not release.wait(5):
                 raise TimeoutError('probe test timed out')
             return candidate, 2.0, 1.0, 'flash'
-        with patch.object(torch.cuda, 'get_device_capability', return_value=(8, 6)):
-            attention = g._Attention(core, 'Adaptive dense', device, {'flash': candidate})
+        with patch.object(g.compute, '_capability', return_value=(8, 6)):
+            attention = g.compute._Attention(core, 'Adaptive dense', device, {'flash': candidate})
         def invoke():
             try:
                 results.append(attention(core.attention_basic, x, x, x, 1))
             except BaseException as error:
                 errors.append(error)
-        with patch.object(g, '_compiling', return_value=False), patch.object(
-                attention, '_probe_allowed', return_value=True), patch.object(
-                attention, '_benchmark', side_effect=benchmark) as probe:
+        with (patch.object(g.compute, '_compiling', return_value=False),
+              patch.object(torch.cuda, 'is_available', return_value=True),
+              patch.object(torch.cuda, 'get_device_properties', side_effect=ValueError('Expected a CUDA device')) as properties,
+              patch.object(attention, '_probe_allowed', return_value=True),
+              patch.object(attention, '_benchmark', side_effect=benchmark) as probe):
             first = threading.Thread(target=invoke, daemon=True)
             first.start()
             try:
-                self.assertTrue(entered.wait(5))
+                self.assertTrue(entered.wait(5), f'Probe did not start; worker errors: {errors!r}')
+                properties.assert_not_called()
                 second = threading.Thread(target=invoke, daemon=True)
                 second.start()
                 second.join(2)
@@ -108,7 +111,7 @@ class AttentionConcurrencyTests(unittest.TestCase):
         x = torch.ones(1, 2, 64, dtype=torch.float16)
         device = torch.device('cpu')
         with patch.object(torch.cuda, 'get_device_capability', return_value=(8, 6)):
-            attention = g._Attention(core, 'PyTorch SDPA', device, {'pytorch': core.attention_pytorch})
+            attention = g.compute._Attention(core, 'PyTorch SDPA', device, {'pytorch': core.attention_pytorch})
         class CheckedDict(dict):
             def get(self, *args):
                 if not attention.lock.locked():
@@ -120,7 +123,7 @@ class AttentionConcurrencyTests(unittest.TestCase):
                 return super().__contains__(key)
         attention.retry_after = CheckedDict()
         attention.cache = CheckedDict()
-        with patch.object(g, '_compiling', return_value=False), patch.object(g, '_capturing', return_value=False):
+        with patch.object(g.compute, '_compiling', return_value=False), patch.object(g.compute, '_capturing', return_value=False):
             self.assertTrue(torch.equal(attention(core.attention_basic, x, x, x, 1), x))
 
 
@@ -136,7 +139,7 @@ class LegacyInputTests(unittest.TestCase):
 
     def test_out_of_range_power_values_are_ignored(self):
         node, model = g.GPUOptimizer(), object()
-        with patch.object(g, '_device', return_value=None), patch.object(g, '_multi_gpu', return_value=False), patch.object(g, '_warn_pending_power_recovery', return_value=''):
+        with patch.object(g.runtime, '_device', return_value=None), patch.object(g.runtime, '_multi_gpu', return_value=False), patch.object(g.runtime, '_warn_pending_power_recovery', return_value=''):
             for headroom, temperature in ((-100, 999), (1000, -50), ('bad', None), (True, 75.5)):
                 with self.subTest(headroom=headroom, temperature=temperature):
                     result, status = node.patch(model, power_headroom_percent=headroom,
@@ -159,7 +162,7 @@ class UpstreamPreviewTests(unittest.TestCase):
         self.assertIsNotNone(prepare, 'ComfyUI prepare_callback missing')
         callback = next((n for n in prepare.body if isinstance(n, ast.FunctionDef) and n.name == 'callback'), None)
         self.assertIsNotNone(callback, 'ComfyUI preview callback missing')
-        self.assertEqual(g._source_tree(ast.unparse(callback)), g._PREVIEW_SOURCE,
+        self.assertEqual(g.runtime._source_tree(ast.unparse(callback)), g.runtime._PREVIEW_SOURCE,
                          'ComfyUI preview callback changed; native fallback requires review')
 
 

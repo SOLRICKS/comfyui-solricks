@@ -40,6 +40,29 @@ class FusionTests(unittest.TestCase):
         self.ctx.start()
         self.addCleanup(self.ctx.stop)
 
+    def test_h3_stats_are_reported_as_sampler_local_deltas(self):
+        self.fusion.calls = 10
+        self.fusion.dispatch_reports.append(('old', 'dtype', 2.0, 1.0, 'flat'))
+        before = self.fusion.stats_snapshot()
+        self.fusion.calls += 2
+        self.fusion.elements += 1000000
+        self.fusion.indexed_calls += 1
+        self.fusion.inference_row_checks += 2
+        self.fusion.row_tiled_calls += 3
+        self.fusion.gate_calls += 4
+        self.fusion.versioned_row_maps += 5
+        self.fusion.tune_seconds += 0.125
+        self.fusion.dispatch_reports.append(('new', 'dtype', 1.417, 0.618, 'flat'))
+        with self.assertLogs('GPUOptimizer', level='DEBUG') as records:
+            summary = self.fusion.log_stats(before)
+        self.assertEqual(summary, 'H3: 2 fused, 3 row-tiled, 0 native')
+        self.assertTrue(all(record.levelname == 'DEBUG' for record in records.records))
+        self.assertIn('2 fused segments, 1.0M elements, 0 native segments', records.output[0])
+        self.assertIn('1 indexed fused segments, 2 inference validations', records.output[1])
+        self.assertIn('3 row-tiled segments, 4 indexed gated residuals, 5 versioned row maps; tuning 0.125 s', records.output[2])
+        self.assertIn('new dtype: 1.417 -> 0.618 ms (flat)', records.output[3])
+        self.assertNotIn('old dtype', '\n'.join(records.output))
+
     def test_inference_validation_counter(self):
         with torch.inference_mode():
             rows = torch.arange(64) % 4
@@ -230,7 +253,7 @@ class IntegrationTests(unittest.TestCase):
             def __init__(self,root):
                 self.root = root
                 self.object_patches = {}
-                self.model_options = {'transformer_options': {g._OVERRIDE: object()}}
+                self.model_options = {'transformer_options': {g.compute._OVERRIDE: object()}}
                 self.wrappers = {}
 
             def get_model_object(self,name):
@@ -269,7 +292,7 @@ class IntegrationTests(unittest.TestCase):
 
     @torch.no_grad()
     def test_model_scoped_forward_keeps_attention(self):
-        fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+        fusion, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIn('2 blocks', status)
         fusion._launch = Mock(side_effect=reference_kernel)
         x = torch.randn(64, 512, dtype=torch.float16)
@@ -292,20 +315,20 @@ class IntegrationTests(unittest.TestCase):
         key = 'diffusion_model.blocks.1.forward'
         external = object()
         self.model.object_patches[key] = external
-        override = self.model.model_options['transformer_options'][g._OVERRIDE]
-        _, status = g._fusion_setup(self.model, torch.device('cpu'))
+        override = self.model.model_options['transformer_options'][g.compute._OVERRIDE]
+        _, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIn('1 blocks', status)
-        g._clear_owned(self.model, 'sample', 'apply')
+        g.compute._clear_owned(self.model, 'sample', 'apply')
         self.assertEqual(self.model.object_patches, {key: external})
-        self.assertNotIn(g._FUSION_MARK, self.model.model_options['transformer_options'])
-        self.assertIs(self.model.model_options['transformer_options'][g._OVERRIDE], override)
+        self.assertNotIn(g.compute._FUSION_MARK, self.model.model_options['transformer_options'])
+        self.assertIs(self.model.model_options['transformer_options'][g.compute._OVERRIDE], override)
 
     def test_changed_forward_signature_retains_native(self):
         def changed(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None, extra=None):
             return x
 
         with patch.object(self.core.DiTBlock, 'forward', changed):
-            fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+            fusion, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIsNone(fusion)
         self.assertIn('H3 forward changed', status)
         self.assertFalse(self.model.object_patches)
@@ -315,7 +338,7 @@ class IntegrationTests(unittest.TestCase):
             return h
 
         with patch.object(self.core, '_mod_scale_shift', changed):
-            fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+            fusion, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIsNone(fusion)
         self.assertIn('H3 forward changed', status)
         self.assertFalse(self.model.object_patches)
@@ -325,33 +348,33 @@ class IntegrationTests(unittest.TestCase):
             return x
         forward.__module__ = self.core.__name__
         with patch.object(self.core.DiTBlock, 'forward', forward):
-            fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+            fusion, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIsNone(fusion)
         self.assertIn('H3 forward changed', status)
         self.assertFalse(self.model.object_patches)
 
     def test_source_comments_and_docstrings_accepted(self):
-        source = g.inspect.getsource(self.core.DiTBlock.forward)
+        source = g.runtime.inspect.getsource(self.core.DiTBlock.forward)
         lines = source.splitlines()
         lines.insert(1, '        """Updated documentation."""')
         lines.insert(2, '        # New comment, same computation')
-        real = g.inspect.getsource
+        real = g.runtime.inspect.getsource
         def updated(fn):
             return '\n'.join(lines) if fn is self.core.DiTBlock.forward else real(fn)
-        with patch.object(g.inspect, 'getsource', side_effect=updated):
-            _, status = g._fusion_setup(self.model, torch.device('cpu'))
+        with patch.object(g.runtime.inspect, 'getsource', side_effect=updated):
+            _, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIn('2 blocks', status)
 
     def test_source_unavailable_retains_native(self):
-        with patch.object(g.inspect, 'getsource', side_effect=OSError('source unavailable')):
-            fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+        with patch.object(g.runtime.inspect, 'getsource', side_effect=OSError('source unavailable')):
+            fusion, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertIsNone(fusion)
         self.assertIn('H3 forward changed', status)
         self.assertFalse(self.model.object_patches)
 
     def test_unsupported_model_not_patched(self):
         self.model.root = torch.nn.Linear(2, 2)
-        fusion, status = g._fusion_setup(self.model, torch.device('cpu'))
+        fusion, status = g.compute._fusion_setup(self.model, torch.device('cpu'))
         self.assertEqual(status, 'fusion=model unsupported')
         self.assertIsNone(fusion)
         self.assertFalse(self.model.object_patches)
@@ -371,14 +394,17 @@ class UpstreamCompatibilityTests(unittest.TestCase):
         block = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DiTBlock'), None)
         self.assertIsNotNone(block, 'ComfyUI DiTBlock missing')
         functions.update({n.name: n for n in block.body if isinstance(n, ast.FunctionDef) and n.name == 'forward'})
+        model = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'MiniMaxH3Model'), None)
+        self.assertIsNotNone(model, 'ComfyUI MiniMaxH3Model missing')
+        functions.update({n.name: n for n in model.body if isinstance(n, ast.FunctionDef) and n.name == '_run_blocks'})
         for name, expected in h3._H3_SOURCE.items():
             with self.subTest(function=name):
                 self.assertIn(name, functions)
-                self.assertEqual(g._source_tree(ast.unparse(functions[name])), expected,
+                self.assertEqual(g.runtime._source_tree(ast.unparse(functions[name])), expected,
                                  f'ComfyUI H3 {name} changed; fusion requires review')
 
 
-@unittest.skipUnless(torch.cuda.is_available() and not g._is_hip() and g._installed('triton'), 'NVIDIA CUDA and Triton required')
+@unittest.skipUnless(torch.cuda.is_available() and not g.runtime._is_hip() and g.compute._installed('triton'), 'NVIDIA CUDA and Triton required')
 class RealTritonTests(unittest.TestCase):
     @torch.inference_mode()
     def check_dtype(self,dtype):
