@@ -8,17 +8,48 @@ $python = "..\..\..\python_embeded\python.exe"
 
 For a standard installation with its Python environment activated, use `$python = "python"` instead.
 
+## Windows test launchers
+
+Run these scripts from the repository root or the `tests` directory. They use the active virtual environment or Conda environment, a ComfyUI Portable Python installation, a local virtual environment, or Python on PATH. Pass the Python executable as the first argument to override detection. The environment must already have the required dependencies installed.
+
+| Script | Suite |
+| --- | --- |
+| `run_gpu_optimizer_tests.bat` | GPU Optimizer Python regression tests |
+| `run_h3_tests.bat` | MiniMax H3 regression tests |
+| `run_taadlaa_tests.bat` | Video TAA + DLAA regression tests |
+| `run_trainer_tests.bat` | Trainer regression tests |
+| `run_smoke_test.bat` | General smoke test |
+| `run_all_tests.bat` | All Python suites and smoke test, followed by JavaScript tests when Node.js is available |
+
+```powershell
+.\tests\run_all_tests.bat
+.\tests\run_gpu_optimizer_tests.bat "C:\path\to\python.exe"
+```
+
+Launchers return a nonzero exit code on failure. The all-tests launcher runs the suites in separate Python processes, stops at the first failure, and reports a skip for the JavaScript suite if Node.js is not installed. Use a terminal to keep the output visible.
+
 ## Regression tests
 
 ```powershell
 # MiniMax H3 Upscaler
-& $python -m unittest discover -s tests -p "test_h3*.py" -v
+& $python -m unittest discover -s tests/minimax_h3 -t . -p "test_h3*.py" -v
 
 # GPU Optimizer
-& $python -m unittest discover -s tests -p "test_gpu_optimizer_*.py" -v
+& $python -m unittest discover -s tests/gpu_optimizer -t . -p "test_gpu_optimizer_*.py" -v
 
 # Video TAA + DLAA
-& $python -m unittest discover -s tests -p "test_video_taadlaa.py" -v
+& $python -m unittest discover -s tests/taa_dlaa -t . -p "test_video_taadlaa.py" -v
+
+# Trainers
+& $python -m unittest discover -s tests -t . -p "test_trainers.py" -v
+```
+
+The `-t .` option keeps test packages separate from production modules during discovery. On Linux and macOS, activate the ComfyUI environment and run the same Python commands without the PowerShell `& $python` prefix (use `python` instead).
+
+The optional frontend tests require Node.js with its built-in test runner:
+
+```bash
+node --test tests/gpu_optimizer/test_gpu_optimizer_ui.mjs
 ```
 
 - **MiniMax H3 Upscaler:** geometry, deterministic noise, overlap normalization, memory recovery and attention compatibility.
@@ -33,14 +64,14 @@ The CPU tests use synthetic inputs or mocked runtime components. They do not est
 & $python tests/smoke_test.py
 ```
 
-Windows Portable users can also run `tests/run_smoke_test.bat`.
+Windows users can also run `tests/run_smoke_test.bat`.
 
 ## MiniMax H3 GPU benchmark
 
 Stop the ComfyUI server before benchmarking to avoid competing GPU allocations. Replace the paths and model filenames with those in your installation.
 
 ```powershell
-& $python tests/benchmark_h3.py `
+& $python tests/minimax_h3/benchmark_h3.py `
   --comfy-dir "path/to/ComfyUI" `
   --video "path/to/source.mp4" `
   --model "YOUR_H3_FL2VA_MODEL.safetensors" `
@@ -69,12 +100,14 @@ LPIPS uses AlexNet on CPU and may download weights on the first run. Its default
 ## Video TAA + DLAA benchmark
 
 ```powershell
-& $python tests/benchmark_taadlaa.py --device auto --frames 8 --repeats 3 --output taadlaa_benchmark.json
+& $python tests/taa_dlaa/benchmark_taadlaa.py --device auto --frames 8 --repeats 3 --output taadlaa_benchmark.json
 ```
 
 The benchmark compares the node presets against bypass using synthetic sequences. Add `--video "path/to/source.mp4"` for a local clip (requires FFmpeg and ffprobe), or `--baseline-node-dir` to compare against an older package. Use `--device cuda` to require CUDA.
 
 ## GPU Optimizer validation
+
+The fusion microbenchmark is available at `tests/gpu_optimizer/benchmark_gpu_optimizer_fusion.py`.
 
 For end-to-end performance measurements, compare the same workflow with GPU Optimizer bypassed and enabled. Keep the model, LoRAs, seed, sigmas, steps, resolution, attention backend and preview settings consistent. Leave `power_headroom_percent` at `0` unless testing power behavior specifically. Separate cold-start runs from warm runs and repeat measurements. Confirm that H3 Fusion is active in the runtime log when testing it.
 
