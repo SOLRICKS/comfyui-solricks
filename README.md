@@ -139,6 +139,20 @@ For consecutive batches, use **Video Chunks**. Connect `state` to the next batch
 
 ---
 
+## TrueHDR
+
+GPU Accelerated Video HDR10 Enhancement Engine.
+
+Adaptive contrast, detail enhancement, temporal stabilization and hybrid memory management.
+
+Supports SDR and HDR10 export (BT.2020, ST.2084 PQ, HEVC Main 10, MaxCLL and MaxFALL).
+
+https://github.com/user-attachments/assets/5852ae0f-64df-43cb-82b7-2277df85f563
+
+*SDR preview of TrueHDR enhancement.*
+
+---
+
 ## Shot Repair
 
 `VAE Decode → Shot Repair → Video Combine`
