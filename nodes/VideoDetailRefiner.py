@@ -4,10 +4,20 @@
 
 
 import logging
-import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
 import threading
+from typing import Any, Optional
 import torch
 import torch.nn.functional as F
+
+if __package__:
+    from .runtime_utils import execution_device, is_oom
+    from .taa_dlaa.tiling import accumulate_tiles, tile_starts, tile_weight_map
+else:
+    from runtime_utils import execution_device, is_oom
+    from taa_dlaa.tiling import accumulate_tiles, tile_starts, tile_weight_map
 
 
 try:
@@ -31,6 +41,12 @@ except ImportError:
 
 
 try:
+    import comfy.model_patcher as model_patcher
+except ImportError:
+    model_patcher = None
+
+
+try:
     from comfy.utils import ProgressBar
 except ImportError:
     ProgressBar = None
@@ -44,11 +60,18 @@ OOM_TILE_STEPS = (1536, 1024, 512, 256)
 
 
 def load_torch_weights(path, device):
-    """Load legacy .pth weights safely when the installed torch supports weights_only."""
-    try:
-        return torch.load(path, map_location=device, weights_only=True)
-    except TypeError:
-        return torch.load(path, map_location=device)
+    # Never fall back to unrestricted pickle loading on older PyTorch versions.
+    return torch.load(path, map_location=device, weights_only=True)
+
+
+def _is_oom(error):
+    return is_oom(error, runtime_only=False)
+
+
+@dataclass
+class _ManagedTexture:
+    net: DLAANet
+    patcher: Optional[Any] = None
 
 
 # The presets are intentionally separate from VideoTAADLAA presets.
@@ -148,9 +171,9 @@ class VideoDetailRefiner:
     def __init__(self):
         self.model_cache = {}
         self._model_lock = threading.Lock()
+        self._run_lock = threading.Lock()
         self._warned = set()
         self._warning_lock = threading.Lock()
-        self._sobel_cache = {}
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -212,9 +235,7 @@ class VideoDetailRefiner:
         return "video", preset
 
     def _get_device(self):
-        if mm is not None:
-            return mm.get_torch_device()
-        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        return execution_device(mm)
 
     def _vram_mb(self, device):
         try:
@@ -259,87 +280,128 @@ class VideoDetailRefiner:
 
         return sequence
 
+    @staticmethod
+    def _texture_model_path():
+        directory = Path(__file__).resolve().parent / "taa_dlaa"
+        for suffix in (".safetensors", ".pth"):
+            path = directory / f"DLAATexture{suffix}"
+            if path.is_file():
+                return path
+        return None
+
     def _load_texture_model(self, device):
         key = str(device)
         with self._model_lock:
             if key in self.model_cache:
                 return self.model_cache[key]
 
-            base_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "taa_dlaa")
-            safetensors_path = os.path.join(base_path, "DLAATexture.safetensors")
-            pth_path = os.path.join(base_path, "DLAATexture.pth")
-
-            model_path = None
-            if os.path.exists(safetensors_path):
-                model_path = safetensors_path
-            elif os.path.exists(pth_path):
-                model_path = pth_path
-
+            model_path = self._texture_model_path()
             if model_path is None:
                 self._warn_once(
                     "missing_texture_model",
                     "[Video Detail Refiner] DLAATexture model not found. Running classical detail pass only.",
                 )
-                self.model_cache[key] = None
                 return None
 
             try:
-                net = DLAANet().to(device)
-
-                if model_path.endswith(".safetensors"):
+                if model_path.suffix == ".safetensors":
                     if load_file is None:
                         raise ImportError("safetensors is not available")
-                    state_dict = load_file(model_path, device=str(device))
+                    weights = load_file(str(model_path), device="cpu")
                 else:
-                    state_dict = load_torch_weights(model_path, device)
+                    weights = load_torch_weights(model_path, "cpu")
 
-                if isinstance(state_dict, dict):
-                    if "state_dict" in state_dict:
-                        state_dict = state_dict["state_dict"]
-                    elif "params_ema" in state_dict:
-                        state_dict = state_dict["params_ema"]
-                    elif "params" in state_dict:
-                        state_dict = state_dict["params"]
-                    elif "model" in state_dict:
-                        state_dict = state_dict["model"]
+                if not isinstance(weights, Mapping):
+                    raise ValueError("Texture checkpoint must contain a model state dictionary")
+                for name in ("state_dict", "params_ema", "params", "model"):
+                    if isinstance(weights.get(name), Mapping):
+                        weights = weights[name]
+                        break
 
-                state_dict = {
-                    name: tensor
-                    for name, tensor in state_dict.items()
-                    if name != "jitter_offsets"
-                }
+                net = DLAANet().float().cpu()
+                state = dict(weights)
+                # Older checkpoints may have a different non-learned jitter table.
+                state["jitter_offsets"] = net.jitter_offsets
+                net.load_state_dict(state, strict=True)
+                net.eval()
 
-                load_result = net.load_state_dict(state_dict, strict=False)
-                missing = [name for name in load_result.missing_keys if name != "jitter_offsets"]
+                patcher = None
+                if mm is not None and model_patcher is not None and hasattr(mm, "load_models_gpu"):
+                    # The CNN needs ordinary, fully loaded torch layers, like VideoTAADLAA.
+                    patcher_class = getattr(model_patcher, "CoreModelPatcher", None)
+                    if patcher_class is None:
+                        patcher_class = getattr(model_patcher, "ModelPatcher", None)
+                    if patcher_class is not None:
+                        patcher = patcher_class(
+                            net, load_device=device, offload_device=torch.device("cpu")
+                        )
 
-                if missing:
-                    log.warning("[Video Detail Refiner] Texture model missing keys: %s", missing)
-                if load_result.unexpected_keys:
-                    log.warning(
-                        "[Video Detail Refiner] Texture model unexpected keys: %s",
-                        load_result.unexpected_keys,
-                    )
-
-                net = net.float().eval()
-                self.model_cache[key] = net
-
+                entry = _ManagedTexture(net, patcher)
+                self.model_cache[key] = entry
                 n_params = sum(p.numel() for p in net.parameters())
-                log.info("[Video Detail Refiner] Loaded %s", os.path.basename(model_path))
+                log.info("[Video Detail Refiner] Loaded %s", model_path.name)
                 log.info("[Video Detail Refiner] Texture model parameters: %.2fM", n_params / 1e6)
+                return entry
 
-                return net
-
-            except Exception as e:
+            except Exception as error:
                 self._warn_once(
                     "texture_model_load_failed",
-                    f"[Video Detail Refiner] Texture model could not be loaded: {type(e).__name__}: {e}",
+                    f"[Video Detail Refiner] Texture model could not be loaded: {type(error).__name__}: {error}",
                 )
-                self.model_cache[key] = None
+                # A missing or invalid checkpoint can be replaced before the next execution.
                 return None
 
-    def _get_sobel_kernels(self, device, dtype):
+    @staticmethod
+    def _clear_device_cache():
+        if mm is not None and hasattr(mm, "soft_empty_cache"):
+            mm.soft_empty_cache()
+        elif torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    @staticmethod
+    def _release_texture_model(entry):
+        if entry is not None and entry.patcher is None:
+            # ComfyUI manages registered models. Only offload models we own.
+            entry.net.to("cpu")
+
+    def _activate_texture_model(self, entry, device, height, width, initial_tile_size):
+        if entry.patcher is None:
+            try:
+                entry.net.to(device)
+            except RuntimeError as error:
+                if not _is_oom(error):
+                    raise
+            else:
+                return entry.net, initial_tile_size
+            # Device transfer can fail after moving part of the model.
+            self._release_texture_model(entry)
+            self._clear_device_cache()
+        else:
+            for tile in self._tile_retry_sequence(initial_tile_size):
+                # Conservative CNN working-space estimate, matching the TAA + DLAA loader.
+                tile_pixels = min(height, tile) * min(width, tile)
+                memory_required = tile_pixels * 192 * 4 * 6 + height * width * 3 * 4 * 24
+                try:
+                    mm.load_models_gpu(
+                        [entry.patcher], memory_required=memory_required, force_full_load=True
+                    )
+                except RuntimeError as error:
+                    if not _is_oom(error):
+                        raise
+                else:
+                    return entry.net, tile
+                self._clear_device_cache()
+                log.warning("[Video Detail Refiner] OOM loading texture model for tile %d.", tile)
+
+        self._warn_once(
+            "texture_model_activation_oom",
+            "[Video Detail Refiner] Insufficient memory to activate texture model. Running classical detail pass only.",
+        )
+        return None, initial_tile_size
+
+    def _get_sobel_kernels(self, device, dtype, sobel_cache):
         cache_key = (str(device), dtype)
-        if cache_key not in self._sobel_cache:
+        if cache_key not in sobel_cache:
             sobel_x = torch.tensor(
                 [[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]],
                 device=device,
@@ -350,17 +412,17 @@ class VideoDetailRefiner:
                 device=device,
                 dtype=dtype,
             ).view(1, 1, 3, 3)
-            self._sobel_cache[cache_key] = (sobel_x, sobel_y)
-        return self._sobel_cache[cache_key]
+            sobel_cache[cache_key] = (sobel_x, sobel_y)
+        return sobel_cache[cache_key]
 
-    def _luma_edge(self, image, net=None):
+    def _luma_edge(self, image, net=None, sobel_cache=None):
         luma = rgb_luma(image)
 
         if net is not None:
             sobel_x = net.sobel_x.to(device=image.device, dtype=image.dtype)
             sobel_y = net.sobel_y.to(device=image.device, dtype=image.dtype)
         else:
-            sobel_x, sobel_y = self._get_sobel_kernels(image.device, image.dtype)
+            sobel_x, sobel_y = self._get_sobel_kernels(image.device, image.dtype, sobel_cache if sobel_cache is not None else {})
 
         sx = F.conv2d(luma, sobel_x, padding=1)
         sy = F.conv2d(luma, sobel_y, padding=1)
@@ -368,24 +430,7 @@ class VideoDetailRefiner:
         return luma, edge
 
     def _tile_weight_map(self, th, tw, overlap, device, dtype):
-        w_y = torch.ones(th, device=device, dtype=dtype)
-        w_x = torch.ones(tw, device=device, dtype=dtype)
-        ramp = min(overlap, th // 4, tw // 4)
-
-        if ramp > 0:
-            values = torch.linspace(
-                1.0 / (ramp + 1),
-                ramp / (ramp + 1),
-                ramp,
-                device=device,
-                dtype=dtype,
-            )
-            w_y[:ramp] = values
-            w_y[-ramp:] = torch.flip(values, dims=[0])
-            w_x[:ramp] = values
-            w_x[-ramp:] = torch.flip(values, dims=[0])
-
-        return torch.minimum(w_y.view(1, 1, th, 1), w_x.view(1, 1, 1, tw))
+        return tile_weight_map(th, tw, overlap, device, dtype)
 
     def _tiled_forward(self, net, image, tile_size=1024, overlap=32):
         if net is None:
@@ -405,51 +450,12 @@ class VideoDetailRefiner:
         if h <= tile_size and w <= tile_size:
             return torch.clamp(net(image), 0.0, 1.0)
 
-        step = tile_size - overlap * 2
-        if step <= 0:
-            raise ValueError(f"Invalid tiling settings: tile_size={tile_size}, overlap={overlap}")
-
-        out = torch.zeros_like(image)
-        weight = torch.zeros(b, 1, h, w, device=image.device, dtype=image.dtype)
-        weight_cache = {}
-
-        y0 = 0
-        while y0 < h:
-            y1 = min(y0 + tile_size, h)
-            y0c = max(0, y1 - tile_size)
-
-            x0 = 0
-            while x0 < w:
-                x1 = min(x0 + tile_size, w)
-                x0c = max(0, x1 - tile_size)
-
-                tile = image[:, :, y0c:y1, x0c:x1]
-                tile_out = net(tile)
-                th, tw = tile.shape[2], tile.shape[3]
-
-                cache_key = (th, tw, overlap, image.device, image.dtype)
-                if cache_key not in weight_cache:
-                    weight_cache[cache_key] = self._tile_weight_map(
-                        th,
-                        tw,
-                        overlap,
-                        image.device,
-                        image.dtype,
-                    )
-
-                w_map = weight_cache[cache_key]
-                out[:, :, y0c:y1, x0c:x1] += tile_out * w_map
-                weight[:, :, y0c:y1, x0c:x1] += w_map
-
-                if x1 == w:
-                    break
-                x0 += step
-
-            if y1 == h:
-                break
-            y0 += step
-
-        return torch.clamp(out / weight.clamp(min=1e-6), 0.0, 1.0)
+        # Preserve the empty-axis behavior of the original while loops.
+        rows = tile_starts(h, tile_size, overlap) if h else []
+        columns = tile_starts(w, tile_size, overlap) if w else []
+        return accumulate_tiles(
+            net, image, tile_size, overlap, rows, columns, self._tile_weight_map
+        )
 
     def _run_model_with_retry(self, net, image, initial_tile_size, frame_index=None):
         if net is None:
@@ -460,28 +466,18 @@ class VideoDetailRefiner:
             try:
                 model_out = self._tiled_forward(net, image, tile_size=tile_size, overlap=32)
                 return model_out, tile_size
-
-            except torch.OutOfMemoryError as e:
-                last_error = e
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                log.warning(
-                    "[Video Detail Refiner] OOM at tile size %d%s, retrying smaller tile.",
-                    tile_size,
-                    f" on frame {frame_index}" if frame_index is not None else "",
-                )
-
-            except RuntimeError as e:
-                if "out of memory" not in str(e).lower():
+            except RuntimeError as error:
+                if not _is_oom(error):
                     raise
-                last_error = e
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                log.warning(
-                    "[Video Detail Refiner] OOM at tile size %d%s, retrying smaller tile.",
-                    tile_size,
-                    f" on frame {frame_index}" if frame_index is not None else "",
-                )
+                last_error = str(error)
+
+            # The failed forward's traceback must no longer hold tile tensors.
+            self._clear_device_cache()
+            log.warning(
+                "[Video Detail Refiner] OOM at tile size %d%s, retrying smaller tile.",
+                tile_size,
+                f" on frame {frame_index}" if frame_index is not None else "",
+            )
 
         self._warn_once(
             "texture_model_oom_skip",
@@ -496,12 +492,12 @@ class VideoDetailRefiner:
             return 1.0
         return 1.0 - min(max(float(temporal_motion) * cfg["motion_suppression"], 0.0), 0.95)
 
-    def _classical_detail_pass(self, image, cfg, detail_strength, temporal_motion, run_mode):
+    def _classical_detail_pass(self, image, cfg, detail_strength, temporal_motion, run_mode, sobel_cache):
         detail_strength = max(0.0, min(float(detail_strength), 2.0))
         if detail_strength <= MIN_EFFECT_STRENGTH:
             return image
 
-        luma, edge = self._luma_edge(image)
+        luma, edge = self._luma_edge(image, sobel_cache=sobel_cache)
 
         local_3 = F.avg_pool2d(
             F.pad(image, [1, 1, 1, 1], mode="reflect"),
@@ -562,12 +558,12 @@ class VideoDetailRefiner:
         out = image + residual * detail_mask * protect * motion_protect * strength
         return torch.clamp(out, 0.0, 1.0)
 
-    def _fine_line_recovery(self, image, cfg, detail_strength, temporal_motion, run_mode):
+    def _fine_line_recovery(self, image, cfg, detail_strength, temporal_motion, run_mode, sobel_cache):
         strength = cfg["fine_line_strength"] * max(0.0, min(float(detail_strength), 2.0))
         if strength <= MIN_EFFECT_STRENGTH:
             return image
 
-        luma, edge = self._luma_edge(image)
+        luma, edge = self._luma_edge(image, sobel_cache=sobel_cache)
         local_avg = F.avg_pool2d(image, 3, stride=1, padding=1)
         detail = image - local_avg
         detail_energy = rgb_luma(detail.abs())
@@ -590,12 +586,12 @@ class VideoDetailRefiner:
         out = image + recovery * line_mask * strength * motion_protect
         return torch.clamp(out, 0.0, 1.0)
 
-    def _dehalo_lite(self, image, cfg, detail_strength):
+    def _dehalo_lite(self, image, cfg, detail_strength, sobel_cache):
         strength = cfg["dehalo_strength"] * max(0.0, min(float(detail_strength), 2.0))
         if strength <= MIN_EFFECT_STRENGTH:
             return image
 
-        luma, edge = self._luma_edge(image)
+        luma, edge = self._luma_edge(image, sobel_cache=sobel_cache)
         edge_mask = torch.sigmoid((edge - cfg["edge_threshold"] * 1.35) * 14.0)
 
         local_avg = F.avg_pool2d(
@@ -737,14 +733,15 @@ class VideoDetailRefiner:
         tile_size,
         run_mode,
         frame_index,
+        sobel_cache,
     ):
         source = rgb
         temporal_motion = self._estimate_motion(rgb, previous_out) if run_mode == "video" else 0.0
 
-        out = self._classical_detail_pass(rgb, cfg, detail_strength, temporal_motion, run_mode)
+        out = self._classical_detail_pass(rgb, cfg, detail_strength, temporal_motion, run_mode, sobel_cache)
         out = self._micro_contrast_lite(out, cfg, detail_strength, temporal_motion, run_mode)
-        out = self._fine_line_recovery(out, cfg, detail_strength, temporal_motion, run_mode)
-        out = self._dehalo_lite(out, cfg, detail_strength)
+        out = self._fine_line_recovery(out, cfg, detail_strength, temporal_motion, run_mode, sobel_cache)
+        out = self._dehalo_lite(out, cfg, detail_strength, sobel_cache)
         out, used_tile = self._texture_model_pass(
             net,
             out,
@@ -763,6 +760,10 @@ class VideoDetailRefiner:
         return torch.clamp(out, 0.0, 1.0), used_tile
 
     def execute(self, images, preset, detail_strength=1.0, texture_strength=1.0, temporal_stability=1.0):
+        with self._run_lock:
+            return self._execute(images, preset, detail_strength, texture_strength, temporal_stability)
+
+    def _execute(self, images, preset, detail_strength, texture_strength, temporal_stability):
         detail_strength = max(0.0, min(float(detail_strength), 2.0))
         texture_strength = max(0.0, min(float(texture_strength), 2.0))
         temporal_stability = max(0.0, min(float(temporal_stability), 2.0))
@@ -779,13 +780,11 @@ class VideoDetailRefiner:
         run_mode, effective_preset = self._resolve_run_mode(preset, frame_count)
         cfg = RESTORE_PRESETS.get(effective_preset, RESTORE_PRESETS["Video Balanced"])
 
-        device = self._get_device()
+        device = torch.device(self._get_device())
+        if device.type == "cuda" and device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
         vram_mb = self._vram_mb(device)
         tile_size = self._tile_size_for_vram(vram_mb)
-
-        net = None
-        if cfg["model_weight"] > MIN_EFFECT_STRENGTH and texture_strength > MIN_EFFECT_STRENGTH:
-            net = self._load_texture_model(device)
 
         if log.isEnabledFor(logging.DEBUG):
             log.debug(
@@ -813,49 +812,65 @@ class VideoDetailRefiner:
         previous_out = None
         current_tile_size = tile_size
 
-        with torch.inference_mode():
-            for i in range(frame_count):
-                if mm is not None and hasattr(mm, "throw_exception_if_processing_interrupted"):
-                    mm.throw_exception_if_processing_interrupted()
+        entry = None
+        net = None
+        sobel_cache = {}
+        try:
+            if frame_count and cfg["model_weight"] > MIN_EFFECT_STRENGTH and texture_strength > MIN_EFFECT_STRENGTH:
+                entry = self._load_texture_model(device)
+                if entry is not None:
+                    net, current_tile_size = self._activate_texture_model(
+                        entry, device, height, width, tile_size
+                    )
 
-                rgb = images[i:i + 1].to(device).permute(0, 3, 1, 2).float()[:, :3]
+            with torch.inference_mode():
+                for i in range(frame_count):
+                    if mm is not None and hasattr(mm, "throw_exception_if_processing_interrupted"):
+                        mm.throw_exception_if_processing_interrupted()
 
-                restored, used_tile = self._process_frame(
-                    rgb=rgb,
-                    previous_out=previous_out,
-                    net=net,
-                    cfg=cfg,
-                    detail_strength=detail_strength,
-                    texture_strength=texture_strength,
-                    temporal_stability=temporal_stability,
-                    tile_size=current_tile_size,
-                    run_mode=run_mode,
-                    frame_index=i,
-                )
+                    rgb = images[i:i + 1].to(device).permute(0, 3, 1, 2).float()[:, :3]
 
-                if used_tile < current_tile_size:
-                    # Keep the successful smaller tile for subsequent frames in the same run.
-                    current_tile_size = used_tile
+                    restored, used_tile = self._process_frame(
+                        rgb=rgb,
+                        previous_out=previous_out,
+                        net=net,
+                        cfg=cfg,
+                        detail_strength=detail_strength,
+                        texture_strength=texture_strength,
+                        temporal_stability=temporal_stability,
+                        tile_size=current_tile_size,
+                        run_mode=run_mode,
+                        frame_index=i,
+                        sobel_cache=sobel_cache,
+                    )
 
-                previous_out = restored.detach() if run_mode == "video" else None
+                    if used_tile < current_tile_size:
+                        # Keep the successful smaller tile for subsequent frames in the same run.
+                        current_tile_size = used_tile
 
-                frame_out = restored.permute(0, 2, 3, 1).detach().cpu()
-                if frame_out.dtype != out_tensor.dtype:
-                    frame_out = frame_out.to(out_tensor.dtype)
+                    previous_out = restored.detach() if run_mode == "video" else None
 
-                if extra_channels is not None:
-                    frame_extra = extra_channels[i:i + 1]
-                    if frame_extra.dtype != frame_out.dtype:
-                        frame_extra = frame_extra.to(frame_out.dtype)
-                    frame_out = torch.cat((frame_out, frame_extra), dim=-1)
+                    frame_out = restored.permute(0, 2, 3, 1).detach().cpu()
+                    if frame_out.dtype != out_tensor.dtype:
+                        frame_out = frame_out.to(out_tensor.dtype)
 
-                out_tensor[i:i + 1].copy_(frame_out)
+                    if extra_channels is not None:
+                        frame_extra = extra_channels[i:i + 1]
+                        if frame_extra.dtype != frame_out.dtype:
+                            frame_extra = frame_extra.to(frame_out.dtype)
+                        frame_out = torch.cat((frame_out, frame_extra), dim=-1)
 
-                if progress is not None:
-                    progress.update(1)
+                    out_tensor[i:i + 1].copy_(frame_out)
 
-                if mm is not None and i > 0 and i % 50 == 0:
-                    mm.soft_empty_cache()
+                    if progress is not None:
+                        progress.update(1)
+
+                    if mm is not None and i > 0 and i % 50 == 0:
+                        mm.soft_empty_cache()
+
+        finally:
+            sobel_cache.clear()
+            self._release_texture_model(entry)
 
         return (out_tensor,)
 
