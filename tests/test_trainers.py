@@ -60,7 +60,8 @@ class TrainerTests(unittest.TestCase):
 
     def test_validation_and_smoke(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'data'; root.mkdir()
+            root = Path(tmp) / 'data'
+            root.mkdir()
             for i in range(5):
                 x = torch.randint(0, 256, (32, 32, 3), dtype=torch.uint8)
                 Image.fromarray(x.numpy()).save(root / f'{i}.png')
@@ -71,7 +72,8 @@ class TrainerTests(unittest.TestCase):
                 a = val[0]
                 expected = val.to_tensor(val._center_crop(val._load_rgb(val.files[0])))
                 self.assertTrue(torch.equal(a[2], expected))
-                random.seed(123); torch.manual_seed(999)
+                random.seed(123)
+                torch.manual_seed(999)
                 b = val[0]
                 self.assertTrue(all(torch.equal(x,y) for x,y in zip(a[:3], b[:3])))
                 batches0 = list(DataLoader(val, batch_size=1, num_workers=0))

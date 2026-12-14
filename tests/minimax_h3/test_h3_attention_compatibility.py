@@ -336,9 +336,9 @@ class ImportTests(unittest.TestCase):
     def test_missing_module_vs_missing_internal_dependency(self):
         for module in (h3, gb10):
             with self.subTest(module=module.__name__):
-                with patch.object(module.importlib, "import_module", side_effect=ModuleNotFoundError(name="comfy_extras")):
+                with patch("importlib.import_module", side_effect=ModuleNotFoundError(name="comfy_extras")):
                     self.assertIsNone(module._optional_module("comfy_extras.nodes_sparse_attention"))
-                with patch.object(module.importlib, "import_module", side_effect=ModuleNotFoundError(name="unrelated_dependency")):
+                with patch("importlib.import_module", side_effect=ModuleNotFoundError(name="unrelated_dependency")):
                     with self.assertRaises(ModuleNotFoundError):
                         module._optional_module("comfy_extras.nodes_sparse_attention")
 
