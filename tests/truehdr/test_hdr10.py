@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from nodes.truehdr.hdr10 import expand_sdr, pq_encode, pq_decode, to_hdr10, SOURCE_FORMATS, resolve_source
 from nodes.truehdr.hdr_metadata import LightLevels, finalize_metadata
 
@@ -76,7 +76,7 @@ class HDR10Tests(unittest.TestCase):
         from nodes.TrueHDR import SolricksTrueHDR
         if 'libx265' not in subprocess.check_output(['ffmpeg', '-hide_banner', '-encoders'], text=True):
             self.skipTest('libx265 unavailable')
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         preset = json.loads((root / 'nodes/truehdr/hdr_formats/TrueHDR-HDR10.json').read_text())
         self.assertEqual(preset['input_color_depth'], '16bit')
         x = torch.linspace(0, 1, 128).view(1, 1, 128, 1).expand(4, 64, 128, 3).contiguous()
@@ -110,7 +110,7 @@ class HDR10Tests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg and FFprobe required')
     def test_nvenc_pq_format(self) -> None:
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         preset = json.loads((root / 'nodes/truehdr/hdr_formats/TrueHDR-PQ-NVENC.json').read_text())
         self.assertIn('hevc_nvenc', preset['main_pass'])
         self.assertEqual(preset['input_color_depth'], '16bit')
@@ -118,13 +118,15 @@ class HDR10Tests(unittest.TestCase):
             self.skipTest('CUDA unavailable')
         if 'hevc_nvenc' not in subprocess.check_output(['ffmpeg', '-hide_banner', '-encoders'], text=True):
             self.skipTest('NVENC unavailable in FFmpeg')
-        x = torch.linspace(0, 1, 128).view(1, 128, 1).expand(64, 128, 3).contiguous()
+        width, height = 256, 256
+        x = torch.linspace(0, 1, width).view(1, width, 1).expand(height, width, 3).contiguous()
         raw = (to_hdr10(x).numpy() * 65535 + .5).clip(0, 65535).astype('<u2').tobytes()
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'pq.mp4'
-            args = ['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', '128x64', '-r', '24', '-i', '-']
-            subprocess.run(args + preset['main_pass'] + [str(path)], input=raw, capture_output=True, check=True)
-            levels = LightLevels(torch.device('cuda'), 128, 64)
+            args = ['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{width}x{height}', '-r', '24', '-i', '-']
+            result = subprocess.run(args + preset['main_pass'] + [str(path)], input=raw, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+            levels = LightLevels(torch.device('cuda'), width, height)
             levels.update(raw)
             finalize_metadata('ffmpeg', path, '24', *levels.values())
             data = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', str(path)]))
