@@ -15,12 +15,21 @@ Do not combine with conflicting attention patches.
 
 from __future__ import annotations
 
-import importlib
-import inspect
 import logging
 import math
 
 import torch
+
+if __package__:
+    from .runtime_utils import (
+        compatible_call as _compatible_call,
+        optional_module as _optional_module,
+    )
+else:
+    from runtime_utils import (
+        compatible_call as _compatible_call,
+        optional_module as _optional_module,
+    )
 
 __version__ = "0.1.2"
 log = logging.getLogger("GB10Attn")
@@ -50,29 +59,6 @@ def _failure(model, reason: str, strict: bool):
     message = f"[GB10-Attn] Original model returned: {reason}"
     log.warning(message)
     return model, message
-
-
-def _optional_module(name):
-    try:
-        return importlib.import_module(name)
-    except ModuleNotFoundError as error:
-        if error.name and (name == error.name or name.startswith(error.name + ".")):
-            return None
-        raise
-
-
-def _compatible_call(function, *args, **kwargs):
-    if not callable(function):
-        return False
-    try:
-        signature = inspect.signature(function)
-    except (TypeError, ValueError):
-        return True
-    try:
-        signature.bind(*args, **kwargs)
-    except TypeError:
-        return False
-    return True
 
 
 def _device_info():

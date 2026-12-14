@@ -42,7 +42,30 @@ class Model:
         return []
 
 core = types.ModuleType('comfy.ldm.modules.attention')
-exec('def attention_basic(q,k,v,heads,**kw): return q.clone()\ndef attention_pytorch(q,k,v,heads,**kw): return q.clone()\ndef attention_flash(q,k,v,heads,**kw): return q+1\ndef attention_sage(q,k,v,heads,**kw): return q+2\ndef get_attn_precision(p,d): return p\n', core.__dict__)
+def attention_basic(q, k, v, heads, **kw):
+    return q.clone()
+
+
+def attention_pytorch(q, k, v, heads, **kw):
+    return q.clone()
+
+
+def attention_flash(q, k, v, heads, **kw):
+    return q + 1
+
+
+def attention_sage(q, k, v, heads, **kw):
+    return q + 2
+
+
+def get_attn_precision(p, d):
+    return p
+
+
+for fn in (attention_basic, attention_pytorch, attention_flash, attention_sage, get_attn_precision):
+    fn.__module__ = core.__name__
+    setattr(core, fn.__name__, fn)
+
 core.get_attention_function = lambda k, d=None: {'pytorch': core.attention_pytorch, 'flash': core.attention_flash, 'sage': core.attention_sage}.get(k, d)
 comfy = types.ModuleType('comfy')
 comfy.__path__ = []
@@ -56,28 +79,39 @@ modules.attention = core
 fake_modules = {'comfy': comfy, 'comfy.patcher_extension': pe, 'comfy.ldm': ldm, 'comfy.ldm.modules': modules, 'comfy.ldm.modules.attention': core}
 
 def preview_fixture():
-    import linecache
     mod = types.ModuleType('latent_preview')
-    source = '''class LatentPreviewer:
-    def decode_latent_to_preview_image(self, preview_format, x0):
-        return self.decode(x0)
 
-def prepare_callback(pbar, previewer, x0_output_dict):
-    preview_format = "JPEG"
-    def callback(step, x0, x, total_steps):
-        if x0_output_dict is not None:
-            x0_output_dict["x0"] = x0
-        preview_bytes = None
-        if previewer:
-            if x0.is_nested:
-                x0 = x0.tensors[0]
-            preview_bytes = previewer.decode_latent_to_preview_image(preview_format, x0)
-        pbar.update_absolute(step + 1, total_steps, preview_bytes)
-    return callback
-'''
-    filename = '<gpu_optimizer_preview_fixture>'
-    linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
-    exec(compile(source, filename, 'exec'), mod.__dict__)
+    class LatentPreviewer:
+        def decode_latent_to_preview_image(self, preview_format, x0):
+            return self.decode(x0)
+
+    def prepare_callback(pbar, previewer, x0_output_dict):
+        preview_format = "JPEG"
+
+        def callback(step, x0, x, total_steps):
+            if x0_output_dict is not None:
+                x0_output_dict["x0"] = x0
+            preview_bytes = None
+            if previewer:
+                if x0.is_nested:
+                    x0 = x0.tensors[0]
+                preview_bytes = previewer.decode_latent_to_preview_image(preview_format, x0)
+            pbar.update_absolute(step + 1, total_steps, preview_bytes)
+
+        # Match the simulated ComfyUI callback identity without dynamic source loading.
+        callback.__module__ = mod.__name__
+        callback.__qualname__ = 'prepare_callback.<locals>.callback'
+        return callback
+
+    LatentPreviewer.__module__ = mod.__name__
+    LatentPreviewer.__qualname__ = 'LatentPreviewer'
+    decoder = LatentPreviewer.decode_latent_to_preview_image
+    decoder.__module__ = mod.__name__
+    decoder.__qualname__ = 'LatentPreviewer.decode_latent_to_preview_image'
+    prepare_callback.__module__ = mod.__name__
+    prepare_callback.__qualname__ = 'prepare_callback'
+    mod.LatentPreviewer = LatentPreviewer
+    mod.prepare_callback = prepare_callback
     return mod
 
 

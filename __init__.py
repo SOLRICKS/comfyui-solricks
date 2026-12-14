@@ -1,6 +1,6 @@
 import logging
 
-__version__ = "0.2.4"
+__version__ = "0.2.5"
 log = logging.getLogger("SOLRICKS")
 
 
@@ -124,6 +124,19 @@ try:
 
 except Exception as e:
     log.error("[SOLRICKS] TrueHDR failed to load: %s: %s", type(e).__name__, e)
+
+
+try:
+    from .nodes.VideoTextTracking import (
+        NODE_CLASS_MAPPINGS as TEXT_TRACKING_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as TEXT_TRACKING_NAMES,
+    )
+
+    NODE_CLASS_MAPPINGS.update(TEXT_TRACKING_MAPPINGS)
+    NODE_DISPLAY_NAME_MAPPINGS.update(TEXT_TRACKING_NAMES)
+
+except Exception as e:
+    log.error("[SOLRICKS] Video Text Tracking failed to load: %s: %s", type(e).__name__, e)
 
 
 WEB_DIRECTORY = "./web"

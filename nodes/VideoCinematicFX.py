@@ -172,12 +172,19 @@ CINEMATIC_PRESETS = {
 }
 
 
-class VideoCinematicFX:
+class _RunCache:
     def __init__(self):
-        self._vignette_cache = {}
-        self._grid_cache = {}
-        self._horizontal_kernel_cache = {}
+        self.vignette = {}
+        self.grid = {}
+        self.horizontal_kernel = {}
 
+    def clear(self):
+        self.vignette.clear()
+        self.grid.clear()
+        self.horizontal_kernel.clear()
+
+
+class VideoCinematicFX:
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -259,14 +266,14 @@ class VideoCinematicFX:
             stride=1,
         )
 
-    def _horizontal_blur(self, image, kernel_size):
+    def _horizontal_blur(self, image, kernel_size, cache):
         b, c, h, w = image.shape
         kernel_size = self._safe_odd_kernel(kernel_size, h, w, horizontal=True)
         if kernel_size <= 1:
             return image
 
         cache_key = (c, kernel_size, str(image.device), image.dtype)
-        if cache_key not in self._horizontal_kernel_cache:
+        if cache_key not in cache.horizontal_kernel:
             kernel = torch.ones(
                 c,
                 1,
@@ -275,11 +282,11 @@ class VideoCinematicFX:
                 device=image.device,
                 dtype=image.dtype,
             ) / float(kernel_size)
-            self._horizontal_kernel_cache[cache_key] = kernel
+            cache.horizontal_kernel[cache_key] = kernel
 
         pad = kernel_size // 2
         padded = F.pad(image, [pad, pad, 0, 0], mode="reflect")
-        return F.conv2d(padded, self._horizontal_kernel_cache[cache_key], groups=c)
+        return F.conv2d(padded, cache.horizontal_kernel[cache_key], groups=c)
 
     def _color_grade(self, image, cfg, look_strength, contrast_strength):
         look = look_strength
@@ -328,7 +335,7 @@ class VideoCinematicFX:
 
         return out.clamp(0.0, 1.0)
 
-    def _bloom_and_halation(self, image, cfg, glow_strength):
+    def _bloom_and_halation(self, image, cfg, glow_strength, cache):
         glow = glow_strength
         bloom_amount = cfg["bloom"] * glow
         halation_amount = cfg["halation"] * glow
@@ -370,7 +377,7 @@ class VideoCinematicFX:
             out = out + halo * warm * halation_amount * 0.28
 
         if streak_amount > MIN_EFFECT_STRENGTH:
-            streak = self._horizontal_blur(highlights, 71)
+            streak = self._horizontal_blur(highlights, 71, cache)
             warmth = cfg["streak_warmth"]
             if warmth >= 0.0:
                 streak_color = (1.0, 0.86 + warmth * 0.10, 0.62 + warmth * 0.10)
@@ -398,9 +405,9 @@ class VideoCinematicFX:
         blend = (edge_guard * highlight_guard * soften).clamp(0.0, 0.35)
         return torch.lerp(image, blurred, blend).clamp(0.0, 1.0)
 
-    def _vignette_mask(self, h, w, device, dtype):
+    def _vignette_mask(self, h, w, device, dtype, cache):
         cache_key = (h, w, str(device), dtype)
-        if cache_key not in self._vignette_cache:
+        if cache_key not in cache.vignette:
             yy, xx = torch.meshgrid(
                 torch.linspace(-1.0, 1.0, h, device=device, dtype=dtype),
                 torch.linspace(-1.0, 1.0, w, device=device, dtype=dtype),
@@ -410,31 +417,31 @@ class VideoCinematicFX:
             dist = torch.sqrt((xx * 0.92) ** 2 + (yy * 1.08) ** 2)
             mask = ((dist - 0.26) / 0.86).clamp(0.0, 1.0)
             mask = mask * mask * (3.0 - 2.0 * mask)
-            self._vignette_cache[cache_key] = mask.view(1, 1, h, w)
-        return self._vignette_cache[cache_key]
+            cache.vignette[cache_key] = mask.view(1, 1, h, w)
+        return cache.vignette[cache_key]
 
-    def _apply_vignette(self, image, cfg, vignette_strength):
+    def _apply_vignette(self, image, cfg, vignette_strength, cache):
         strength = cfg["vignette"] * vignette_strength
         if strength <= MIN_EFFECT_STRENGTH:
             return image
         _, _, h, w = image.shape
-        mask = self._vignette_mask(h, w, image.device, image.dtype)
+        mask = self._vignette_mask(h, w, image.device, image.dtype, cache)
         falloff = 1.0 - mask * strength * 0.65
         return (image * falloff).clamp(0.0, 1.0)
 
-    def _base_grid(self, b, h, w, device, dtype):
+    def _base_grid(self, b, h, w, device, dtype, cache):
         cache_key = (b, h, w, str(device), dtype)
-        if cache_key not in self._grid_cache:
+        if cache_key not in cache.grid:
             yy, xx = torch.meshgrid(
                 torch.linspace(-1.0, 1.0, h, device=device, dtype=dtype),
                 torch.linspace(-1.0, 1.0, w, device=device, dtype=dtype),
                 indexing="ij",
             )
             grid = torch.stack((xx, yy), dim=-1).unsqueeze(0).repeat(b, 1, 1, 1)
-            self._grid_cache[cache_key] = grid
-        return self._grid_cache[cache_key]
+            cache.grid[cache_key] = grid
+        return cache.grid[cache_key]
 
-    def _apply_chromatic_aberration(self, image, cfg, look_strength):
+    def _apply_chromatic_aberration(self, image, cfg, look_strength, cache):
         amount = cfg["chromatic"] * look_strength
         if amount <= MIN_EFFECT_STRENGTH:
             return image
@@ -445,7 +452,7 @@ class VideoCinematicFX:
 
         px = min(amount * 1.35, 2.0)
         dx = px * (2.0 / max(w - 1, 1))
-        base = self._base_grid(b, h, w, image.device, image.dtype)
+        base = self._base_grid(b, h, w, image.device, image.dtype, cache)
 
         grid_r = base.clone()
         grid_b = base.clone()
@@ -471,7 +478,7 @@ class VideoCinematicFX:
         shifted = torch.cat((red, green, blue), dim=1)
 
         # Keep the center cleaner
-        edge_mask = self._vignette_mask(h, w, image.device, image.dtype).clamp(0.0, 1.0)
+        edge_mask = self._vignette_mask(h, w, image.device, image.dtype, cache).clamp(0.0, 1.0)
         blend = (edge_mask * min(amount, 1.0) * 0.75).clamp(0.0, 1.0)
         return torch.lerp(image, shifted, blend).clamp(0.0, 1.0)
 
@@ -517,13 +524,14 @@ class VideoCinematicFX:
         grain_strength,
         vignette_strength,
         frame_index,
+        cache,
     ):
         out = rgb.clamp(0.0, 1.0)
         out = self._color_grade(out, cfg, look_strength, contrast_strength)
-        out = self._bloom_and_halation(out, cfg, glow_strength)
+        out = self._bloom_and_halation(out, cfg, glow_strength, cache)
         out = self._soft_beauty_blend(out, cfg, look_strength)
-        out = self._apply_chromatic_aberration(out, cfg, look_strength)
-        out = self._apply_vignette(out, cfg, vignette_strength)
+        out = self._apply_chromatic_aberration(out, cfg, look_strength, cache)
+        out = self._apply_vignette(out, cfg, vignette_strength, cache)
         out = self._film_grain(out, cfg, grain_strength, frame_index)
         return out.clamp(0.0, 1.0)
 
@@ -562,41 +570,48 @@ class VideoCinematicFX:
 
         progress = ProgressBar(frame_count) if ProgressBar is not None else None
 
-        with torch.inference_mode():
-            for i in range(frame_count):
-                if mm is not None and hasattr(mm, "throw_exception_if_processing_interrupted"):
-                    mm.throw_exception_if_processing_interrupted()
+        # Reuse GPU tensors across frames, not across executions or resolutions.
+        cache = _RunCache()
+        try:
+            with torch.inference_mode():
+                for i in range(frame_count):
+                    if mm is not None and hasattr(mm, "throw_exception_if_processing_interrupted"):
+                        mm.throw_exception_if_processing_interrupted()
 
-                rgb = images[i:i + 1].to(device).permute(0, 3, 1, 2).float()[:, :3]
+                    rgb = images[i:i + 1].to(device).permute(0, 3, 1, 2).float()[:, :3]
 
-                fx = self._process_frame(
-                    rgb,
-                    cfg,
-                    look_strength,
-                    glow_strength,
-                    contrast_strength,
-                    grain_strength,
-                    vignette_strength,
-                    i,
-                )
+                    fx = self._process_frame(
+                        rgb,
+                        cfg,
+                        look_strength,
+                        glow_strength,
+                        contrast_strength,
+                        grain_strength,
+                        vignette_strength,
+                        i,
+                        cache,
+                    )
 
-                frame_out = fx.permute(0, 2, 3, 1).detach().cpu()
-                if frame_out.dtype != out_tensor.dtype:
-                    frame_out = frame_out.to(out_tensor.dtype)
+                    frame_out = fx.permute(0, 2, 3, 1).detach().cpu()
+                    if frame_out.dtype != out_tensor.dtype:
+                        frame_out = frame_out.to(out_tensor.dtype)
 
-                if extra_channels is not None:
-                    frame_extra = extra_channels[i:i + 1]
-                    if frame_extra.dtype != frame_out.dtype:
-                        frame_extra = frame_extra.to(frame_out.dtype)
-                    frame_out = torch.cat((frame_out, frame_extra), dim=-1)
+                    if extra_channels is not None:
+                        frame_extra = extra_channels[i:i + 1]
+                        if frame_extra.dtype != frame_out.dtype:
+                            frame_extra = frame_extra.to(frame_out.dtype)
+                        frame_out = torch.cat((frame_out, frame_extra), dim=-1)
 
-                out_tensor[i:i + 1].copy_(frame_out)
+                    out_tensor[i:i + 1].copy_(frame_out)
 
-                if progress is not None:
-                    progress.update(1)
+                    if progress is not None:
+                        progress.update(1)
 
-                if mm is not None and i > 0 and i % 50 == 0:
-                    mm.soft_empty_cache()
+                    if mm is not None and i > 0 and i % 50 == 0:
+                        mm.soft_empty_cache()
+
+        finally:
+            cache.clear()
 
         return (out_tensor,)
 

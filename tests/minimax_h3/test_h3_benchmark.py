@@ -5,6 +5,8 @@ import logging
 import math
 from pathlib import Path
 import sys
+import tempfile
+import types
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -92,6 +94,35 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(row["output_shape"], list(images.shape))
         torch.testing.assert_close(frames, images)
         mm.unload_all_models.assert_called_once()
+
+    def test_benchmark_loads_shared_helpers_without_shadowing_comfy(self):
+        comfy = types.ModuleType("comfy")
+        comfy.__path__ = []
+        options = types.ModuleType("comfy.options")
+        options.enable_args_parsing = Mock()
+        mm = types.ModuleType("comfy.model_management")
+        comfy.options, comfy.model_management = options, mm
+        nodes = types.ModuleType("nodes")
+        utils = types.ModuleType("utils")
+        utils.__path__ = []
+        extra_config = types.ModuleType("utils.extra_config")
+        extra_config.load_extra_path_config = Mock()
+        utils.extra_config = extra_config
+        modules = {"comfy": comfy, "comfy.options": options,
+                   "comfy.model_management": mm, "nodes": nodes,
+                   "utils": utils, "utils.extra_config": extra_config}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "nodes.py").touch()
+            args = SimpleNamespace(comfy_dir=root, comfy_arg=[], extra_model_paths=[])
+            with patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path[:]), \
+                 patch.object(sys, "argv", sys.argv[:]):
+                got_mm, got_nodes, loaded = bench._initialize_comfy(args)
+                self.assertIs(got_mm, mm)
+                self.assertIs(got_nodes, nodes)
+                self.assertIs(sys.modules["utils"], utils)
+                self.assertTrue(loaded._compatible_call(lambda x: x, 1))
+                self.assertTrue(loaded._out_of_memory(RuntimeError("CUDA out of memory.")))
 
     def test_recognized_oom_chain_only(self):
         error = RuntimeError('terminal OOM')

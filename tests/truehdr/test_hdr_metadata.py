@@ -16,7 +16,7 @@ from unittest.mock import patch
 import torch
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from nodes.truehdr.hdr10 import pq_encode
 from nodes.truehdr.hdr_metadata import (LightLevels, add_metadata, install_bridge, light_levels,
                                 wrap_process, wrap_combine, finalize_metadata, _raw_input, _color_ok, _verify, _PEAK)
@@ -193,7 +193,7 @@ class HDRMetadataTests(unittest.TestCase):
     def test_automatic_mux_and_exact_decoded_pixels(self) -> None:
         if 'libx265' not in subprocess.check_output(['ffmpeg', '-hide_banner', '-encoders'], text=True):
             self.skipTest('libx265 unavailable')
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         preset = json.loads((root / 'nodes/truehdr/hdr_formats/TrueHDR-HDR10.json').read_text())
         raw = [raw_frame(torch.full((64, 128, 3), n)) for n in (100., 500., 800., 200.)]
         def checksum(path):
@@ -331,7 +331,7 @@ class HDRMetadataTests(unittest.TestCase):
     def test_audio_preserved_and_selected_mastering_peak(self) -> None:
         if 'libx265' not in subprocess.check_output(['ffmpeg', '-hide_banner', '-encoders'], text=True):
             self.skipTest('libx265 unavailable')
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         preset = json.loads((root / 'nodes/truehdr/hdr_formats/TrueHDR-HDR10.json').read_text())
         data = raw_frame(torch.full((32, 64, 3), 200.)) * 12
         with tempfile.TemporaryDirectory() as temp:
