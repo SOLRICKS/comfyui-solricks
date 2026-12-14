@@ -113,6 +113,19 @@ except Exception as e:
     log.error("[SOLRICKS] GPU Optimizer failed to load: %s: %s", type(e).__name__, e)
 
 
+try:
+    from .nodes.TrueHDR import (
+        NODE_CLASS_MAPPINGS as TRUEHDR_MAPPINGS,
+        NODE_DISPLAY_NAME_MAPPINGS as TRUEHDR_NAMES,
+    )
+
+    NODE_CLASS_MAPPINGS.update(TRUEHDR_MAPPINGS)
+    NODE_DISPLAY_NAME_MAPPINGS.update(TRUEHDR_NAMES)
+
+except Exception as e:
+    log.error("[SOLRICKS] TrueHDR failed to load: %s: %s", type(e).__name__, e)
+
+
 WEB_DIRECTORY = "./web"
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
