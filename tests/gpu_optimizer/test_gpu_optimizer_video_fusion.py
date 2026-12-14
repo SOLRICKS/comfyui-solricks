@@ -68,12 +68,31 @@ def fingerprint(cls):
     return v._fingerprint(v._source(cls.forward))
 
 
+def sample_adapter(ops, ns, block, x, scale, shift, options):
+    options.setdefault('calls', 0)
+    options['calls'] += 1
+    return ops.scale_shift(x, scale, shift)
+
+
+def dependency_adapter(ops, ns, block, x, scale, shift):
+    return ops.scale_shift(ns['native_helper'](x), scale, shift)
+
+
+def nested_adapter(ops, ns, block, x, scale, shift):
+    def mod(value):
+        return ops.scale_shift(value, scale, shift)
+    return mod(x)
+
+
+def inplace_adapter(ops, ns, block, x, value, gate):
+    return ops.gated_inplace(x, value, gate)
+
+
 class VerifiedTests(unittest.TestCase):
-    edits = [('x * (1 + scale) + shift', '_solricks_fusion_ops.scale_shift(x, scale, shift)', 1)]
 
     def test_scope_and_patch_ownership(self):
         model = Patcher(Sample())
-        targets = v.specs(Sample, 'forward', {fingerprint(Sample): self.edits})
+        targets = v.specs(Sample, 'forward', {fingerprint(Sample): sample_adapter})
         self.assertEqual(len(targets), 1)
         with patch.object(kernels, '_installed', return_value=True), patch.object(kernels, '_load_pointwise_kernel', return_value=None):
             state, status = fusion._setup_pointwise(model, model.root, torch.device('cpu'), 'test', targets)
@@ -91,10 +110,9 @@ class VerifiedTests(unittest.TestCase):
         self.assertEqual(opts['calls'], 2)
         self.assertIsNone(fusion._ACTIVE_FUSION.get())
 
-    def test_reject_unknown_fingerprint_and_partial_rewrite(self):
-        self.assertEqual(v.specs(Sample, 'forward', {'0' * 64: self.edits}), [])
-        wrong_count = [(*self.edits[0][:2], 2)]
-        self.assertEqual(v.specs(Sample, 'forward', {fingerprint(Sample): wrong_count}), [])
+    def test_reject_unknown_fingerprint_and_wrong_signature(self):
+        self.assertEqual(v.specs(Sample, 'forward', {'0' * 64: sample_adapter}), [])
+        self.assertEqual(v.specs(Sample, 'forward', {fingerprint(Sample): inplace_adapter}), [])
         self.assertEqual(v.specs(Sample, 'forward', {fingerprint(Sample): []}), [])
         with patch.object(v.inspect, 'getsource', side_effect=OSError('source missing')):
             self.assertEqual(v.specs(Sample, 'forward', {}), [])
@@ -102,7 +120,7 @@ class VerifiedTests(unittest.TestCase):
     def test_default_identity_and_no_global_injection(self):
         method = Sample.forward
         original_defaults = method.__defaults__
-        _, _, _, optimized = v.specs(Sample, 'forward', {fingerprint(Sample): self.edits})[0]
+        _, _, _, optimized = v.specs(Sample, 'forward', {fingerprint(Sample): sample_adapter})[0]
         block = Sample()
         original_options = original_defaults[0].copy()
         original_globals = dict(method.__globals__)
@@ -110,17 +128,24 @@ class VerifiedTests(unittest.TestCase):
             original_defaults[0].clear()
             optimized(block, native, method, torch.ones(1), torch.ones(1), torch.ones(1))
             self.assertEqual(original_defaults[0]['calls'], 1)
-            self.assertNotIn(v._OPS_NAME, method.__globals__)
+            self.assertNotIn('_solricks_fusion_ops', method.__globals__)
             self.assertEqual(set(method.__globals__), set(original_globals))
         finally:
             original_defaults[0].clear()
             original_defaults[0].update(original_options)
 
+    def test_defaults_replaced_fall_back(self):
+        method = Sample.forward
+        _, _, _, optimized = v.specs(Sample, 'forward', {fingerprint(Sample): sample_adapter})[0]
+        f = Mock(side_effect=native)
+        x = torch.ones(1)
+        with patch.object(method, '__defaults__', ({},)):
+            self.assertTrue(torch.equal(optimized(Sample(), f, method, x, x, x), x * 3))
+        f.assert_not_called()
+
     def test_dependency_replacement_falls_back(self):
-        old = 'native_helper(x) * (1 + scale) + shift'
-        new = '_solricks_fusion_ops.scale_shift(native_helper(x), scale, shift)'
         dep = [('native_helper', (v._fingerprint(v._source(native_helper)),))]
-        _, _, _, optimized = v.specs(DependencySample, 'forward', {fingerprint(DependencySample): [(old, new, 1)]}, dep)[0]
+        _, _, _, optimized = v.specs(DependencySample, 'forward', {fingerprint(DependencySample): dependency_adapter}, dep)[0]
         x = torch.ones(2)
         f = Mock(side_effect=native)
         with patch.object(sys.modules[__name__], 'native_helper', lambda x: x + 10):
@@ -129,21 +154,19 @@ class VerifiedTests(unittest.TestCase):
         f.assert_not_called()
 
     def test_nested_function_and_inplace_statement(self):
-        edits = [('value * (1 + scale) + shift', '_solricks_fusion_ops.scale_shift(value, scale, shift)', 1)]
-        _, _, _, optimized = v.specs(NestedSample, 'forward', {fingerprint(NestedSample): edits})[0]
+        _, _, _, optimized = v.specs(NestedSample, 'forward', {fingerprint(NestedSample): nested_adapter})[0]
         x = torch.rand(2, 8, 16)
         f = Mock(side_effect=native)
         self.assertTrue(torch.equal(optimized(NestedSample(), f, NestedSample.forward, x, x, x), x * (1 + x) + x))
         f.assert_called_once()
-        edits = [('x += value * gate', 'x = _solricks_fusion_ops.gated_inplace(x, value, gate)', 1)]
-        _, _, _, optimized = v.specs(InplaceSample, 'forward', {fingerprint(InplaceSample): edits})[0]
+        _, _, _, optimized = v.specs(InplaceSample, 'forward', {fingerprint(InplaceSample): inplace_adapter})[0]
         y = x.clone()
         expected = x + x * x
         self.assertIs(optimized(InplaceSample(), native, InplaceSample.forward, y, x, x), y)
         self.assertTrue(torch.equal(y, expected))
 
     def test_existing_patch_and_hooks_preserved(self):
-        targets = v.specs(Sample, 'forward', {fingerprint(Sample): self.edits})
+        targets = v.specs(Sample, 'forward', {fingerprint(Sample): sample_adapter})
         model = Patcher(Sample())
         existing = object()
         model.object_patches['diffusion_model.0.forward'] = existing
@@ -231,6 +254,102 @@ class ArithmeticTests(unittest.TestCase):
         self.assertEqual(state._launch.call_count, 1)
 
 
+class StaticAdapterTests(unittest.TestCase):
+    def test_ltx_video_legacy_and_current(self):
+        def rms(x):
+            return x * 0.5
+
+        comfy = types.SimpleNamespace(
+            model_management=types.SimpleNamespace(in_training=False),
+            ldm=types.SimpleNamespace(common_dit=types.SimpleNamespace(rms_norm=rms)),
+            quant_ops=types.SimpleNamespace(ck=types.SimpleNamespace(
+                rms_adaln=lambda x, scale, shift: rms(x) * (1 + scale) + shift)),
+        )
+        x = torch.arange(24, dtype=torch.float32).reshape(1, 3, 8) / 32
+        table = torch.ones(6, 8) / 4
+        timestep = torch.zeros(1, 3, 48)
+        shift, scale, gate, fs, fc, fg = table[None, None].unbind(dim=2)
+        for adapter in (ltx._legacy_forward, ltx._video_forward):
+            with self.subTest(adapter=adapter.__name__):
+                block = types.SimpleNamespace(
+                    scale_shift_table=table, cross_attention_adaln=False,
+                    attn1=Mock(side_effect=lambda y, **kw: y * .5),
+                    attn2=Mock(side_effect=lambda y, **kw: y * .25),
+                    ff=lambda y: y * .125,
+                )
+                result = x.clone()
+                if adapter is ltx._legacy_forward:
+                    norm = torch.addcmul(rms(x), rms(x), scale).add_(shift)
+                    result.addcmul_(norm * .5, gate)
+                    extra = ()
+                else:
+                    result += (rms(x) * (1 + scale) + shift) * .5 * gate
+                    extra = ('self-mask', None)
+                result += result * .25
+                y = rms(result)
+                result.addcmul_(torch.addcmul(y, y, fc).add_(fs) * .125, fg)
+                value = x.clone()
+                f = Mock(side_effect=native)
+                actual = adapter(v.Ops(f), {'comfy': comfy}, block, value, None, None,
+                                 timestep, None, {}, *extra)
+                self.assertIs(actual, value)
+                self.assertTrue(torch.equal(actual, result))
+                self.assertEqual(f.call_count, 2)
+                if extra:
+                    self.assertEqual(block.attn1.call_args.kwargs['mask'], 'self-mask')
+                else:
+                    self.assertNotIn('mask', block.attn1.call_args.kwargs)
+
+    def test_ltx_av_preserves_attention_masks_and_disabled_streams(self):
+        # A minimal independent AV block: no checkpoints or ComfyUI imports.
+        def rms(x):
+            return x
+
+        comfy = types.SimpleNamespace(
+            model_management=types.SimpleNamespace(in_training=True),
+            ldm=types.SimpleNamespace(common_dit=types.SimpleNamespace(rms_norm=rms)),
+        )
+        vx = torch.ones(1, 3, 8)
+        ax = torch.ones(1, 2, 8)
+        table = torch.zeros(6, 8)
+        table[2] = table[5] = 1
+
+        def ada_values(table, batch, timestep, selection=slice(None)):
+            return table[None, None, selection].unbind(dim=2)
+
+        block = types.SimpleNamespace(
+            scale_shift_table=table, audio_scale_shift_table=table,
+            get_ada_values=ada_values,
+            attn1=Mock(side_effect=lambda x, **kw: x.clone()),
+            attn2=Mock(), audio_attn1=Mock(side_effect=lambda x, **kw: x.clone()),
+            audio_attn2=Mock(),
+            _apply_text_cross_attention=lambda x, *args: torch.zeros_like(x),
+            ff=lambda x: x.clone(), audio_ff=lambda x: x.clone(),
+        )
+        for run_video, run_audio in ((True, False), (False, True), (True, True)):
+            options = dict(run_vx=run_video, run_ax=run_audio,
+                           a2v_cross_attn=False, v2a_cross_attn=False)
+            video, audio = vx.clone(), ax.clone()
+            f = Mock(side_effect=native)
+            block.attn1.reset_mock()
+            block.audio_attn1.reset_mock()
+            out_video, out_audio = ltx._av_forward(
+                v.Ops(f), {'comfy': comfy}, block, (video, audio), None, None,
+                None, None, None, None, None, None, None, None, None, None, None,
+                options, 'video-mask', None, None)
+            self.assertIs(out_video, video)
+            self.assertIs(out_audio, audio)
+            self.assertTrue(torch.equal(video, vx * (4 if run_video else 1)))
+            self.assertTrue(torch.equal(audio, ax * (4 if run_audio else 1)))
+            self.assertEqual(block.attn1.call_count, int(run_video))
+            self.assertEqual(block.audio_attn1.call_count, int(run_audio))
+            if run_video:
+                self.assertEqual(block.attn1.call_args.kwargs['mask'], 'video-mask')
+            if run_audio:
+                self.assertNotIn('mask', block.audio_attn1.call_args.kwargs)
+            self.assertEqual(f.call_count, 2 if run_audio else 0)
+
+
 class RegistrationTests(unittest.TestCase):
     def test_new_model_families_dispatch(self):
         families = {'comfy.ldm.wan.model': 'wan', 'comfy.ldm.lightricks.model': 'ltx',
@@ -240,14 +359,18 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(fusion._FAMILIES[module], name)
             self.assertTrue(callable(importlib.import_module('gpu_optimizer.fusion.' + name).setup))
 
-    def test_all_edit_rules_parse(self):
-        edits = (wan._current_edits(), wan._legacy_edits(), ltx._CURRENT_EDITS, ltx._LEGACY_EDITS,
-                 ltx._AV_EDITS, hunyuan._EDITS, [sd3._GATE, sd3._MLP], cosmos._EDITS)
-        for group in edits:
-            for old, new, count in group:
-                self.assertEqual(count, 1)
-                self.assertIsNotNone(v._node(old))
-                self.assertIsNotNone(v._node(new))
+    def test_all_static_variants_registered(self):
+        variants = (
+            (wan._CURRENT, wan._current_forward), (wan._LEGACY, wan._legacy_forward),
+            (ltx._VIDEO, ltx._video_forward), (ltx._LEGACY, ltx._legacy_forward),
+            (ltx._AV, ltx._av_forward), (hunyuan._REFINER, hunyuan._refiner_forward),
+            (sd3._POST, sd3._post_attention), (sd3._POST_X, sd3._post_attention_x),
+            (cosmos._BLOCK, cosmos._block_forward),
+        )
+        self.assertEqual(len({digest for digest, _ in variants}), 9)
+        for digest, adapter in variants:
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            self.assertTrue(callable(adapter))
 
 
 @unittest.skipUnless(torch.cuda.is_available() and not torch.version.hip and kernels._installed('triton'), 'NVIDIA CUDA and Triton required')

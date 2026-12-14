@@ -2,20 +2,14 @@
 # Copyright (c) 2026 SOLRICKS
 # GPU Optimizer
 
-"""Local expression adapters for fingerprinted ComfyUI methods."""
+"""Static pointwise adapters for fingerprinted ComfyUI methods."""
 
-import ast
-import __future__
-import copy
 import hashlib
 import inspect
 
 import torch
 
 from . import _broadcast_operand, _source_digest
-
-
-_OPS_NAME = '_solricks_fusion_ops'
 
 
 def _source(fn):
@@ -37,58 +31,6 @@ def _verified_source(fn, module):
         return _source(fn)
     except (OSError, TypeError):
         return None
-
-
-def _node(source):
-    try:
-        return ast.parse(source, mode='eval').body
-    except SyntaxError:
-        body = ast.parse(source).body
-        if len(body) != 1:
-            raise ValueError('Expected a single statement')
-        return body[0]
-
-
-def _rewrite(source, edits):
-    tree = ast.parse(source)
-    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
-        return None
-    fn = tree.body[0]
-    if fn.decorator_list or _OPS_NAME in {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}:
-        return None
-    if _OPS_NAME in {n.arg for n in ast.walk(fn) if isinstance(n, ast.arg)}:
-        return None
-    rules = {}
-    for old, new, count in edits:
-        key = ast.dump(_node(old), include_attributes=False)
-        if key in rules:
-            return None
-        rules[key] = [_node(new), count, 0]
-
-    class Replace(ast.NodeTransformer):
-        def visit(self, node):
-            if isinstance(node, (ast.expr, ast.stmt)):
-                rule = rules.get(ast.dump(node, include_attributes=False))
-                if rule is not None:
-                    rule[2] += 1
-                    replacement = copy.deepcopy(rule[0])
-                    ast.increment_lineno(replacement, node.lineno - 1)
-                    return ast.copy_location(replacement, node)
-            return super().visit(node)
-
-    tree = Replace().visit(tree)
-    if not rules or any(expected != actual for _, expected, actual in rules.values()):
-        return None
-    # Do not evaluate upstream annotations or defaults a second time.
-    for arg in ast.walk(fn.args):
-        if isinstance(arg, ast.arg):
-            arg.annotation = None
-    fn.returns = None
-    fn.args.defaults = [ast.Constant(None) for _ in fn.args.defaults]
-    fn.args.kw_defaults = [None if value is None else ast.Constant(None) for value in fn.args.kw_defaults]
-    fn.args.kwonlyargs.append(ast.arg(arg=_OPS_NAME))
-    fn.args.kw_defaults.append(None)
-    return ast.fix_missing_locations(tree)
 
 
 class Ops:
@@ -155,8 +97,8 @@ def specs(cls, method, variants, dependencies=()):
     source = _verified_source(original, cls.__module__)
     if source is None:
         return []
-    edits = variants.get(_fingerprint(source))
-    if edits is None:
+    adapter = variants.get(_fingerprint(source))
+    if not inspect.isfunction(adapter):
         return []
     captured = {}
     for name, hashes in dependencies:
@@ -164,26 +106,39 @@ def specs(cls, method, variants, dependencies=()):
         dep_source = _verified_source(dep, cls.__module__)
         if dep_source is None or _fingerprint(dep_source) not in hashes:
             return []
-        captured[name] = dep
+        captured[name] = (dep, dep.__code__)
     try:
-        tree = _rewrite(source, edits)
-        if tree is None:
+        signature = inspect.signature(original, follow_wrapped=False)
+        params = tuple(signature.parameters.values())
+        adapted = tuple(inspect.signature(adapter).parameters.values())
+        if (not params or len(adapted) != len(params) + 2
+                or any(p.kind != inspect.Parameter.POSITIONAL_OR_KEYWORD
+                       for p in adapted[:3])
+                or any((a.name, a.kind) != (b.name, b.kind)
+                       for a, b in zip(params[1:], adapted[3:]))):
             return []
-        ast.increment_lineno(tree, original.__code__.co_firstlineno - 1)
-        local = {}
-        # Only the allowlisted method is compiled; its module globals stay live and unmodified.
-        flags = original.__code__.co_flags & __future__.annotations.compiler_flag
-        exec(compile(tree, original.__code__.co_filename, 'exec', flags=flags, dont_inherit=True),
-             original.__globals__, local)
-        adapted = local[original.__name__]
-        adapted.__defaults__ = original.__defaults__
-        adapted.__kwdefaults__ = original.__kwdefaults__
-    except (SyntaxError, TypeError, ValueError, KeyError):
+    except (TypeError, ValueError):
         return []
+    code = original.__code__
+    defaults = original.__defaults__
+    kwdefaults = original.__kwdefaults__
+    kwvalues = dict(kwdefaults or {})
 
     def optimized(block, fusion, native, *args, **kwargs):
-        if native is not original or any(original.__globals__.get(name) is not value for name, value in captured.items()):
+        # Keep the original defaults and live globals; fall back on changes.
+        if (native is not original or original.__code__ is not code
+                or original.__defaults__ is not defaults
+                or original.__kwdefaults__ is not kwdefaults
+                or set(original.__kwdefaults__ or {}) != set(kwvalues)
+                or any(original.__kwdefaults__[k] is not val for k, val in kwvalues.items())
+                or any(original.__globals__.get(name) is not dep or dep.__code__ is not dep_code
+                       for name, (dep, dep_code) in captured.items())):
             return native(block, *args, **kwargs)
-        return adapted(block, *args, **kwargs, **{_OPS_NAME: Ops(fusion)})
+        try:
+            bound = signature.bind(block, *args, **kwargs)
+        except TypeError:
+            return native(block, *args, **kwargs)
+        bound.apply_defaults()
+        return adapter(Ops(fusion), original.__globals__, *bound.args, **bound.kwargs)
 
     return [(cls, method, _source_digest(source), optimized)]

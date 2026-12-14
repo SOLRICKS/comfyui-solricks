@@ -1,14 +1,29 @@
 # SOLRICKS — ComfyUI Video & Optimization Tools
 <p align="center">
   <img src="https://img.shields.io/badge/ComfyUI--Manager-Verified-green?style=flat-square&logo=github" alt="ComfyUI Manager Verified">
-  <img src="https://img.shields.io/badge/release-Optimization%20Pack%200.2.4-orange?style=flat-square&logo=github" alt="Optimization Pack 0.2.4">
+  <img src="https://img.shields.io/badge/release-Optimization%20Pack%200.2.5-orange?style=flat-square&logo=github" alt="Optimization Pack 0.2.5">
   <img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square&logo=python" alt="Python 3.10+">
+  <a href="https://github.com/SOLRICKS/comfyui-solricks/actions/workflows/regression.yml">
+    <img src="https://github.com/SOLRICKS/comfyui-solricks/actions/workflows/regression.yml/badge.svg?branch=main" alt="Regression Tests">
+  </a>
   <a href="https://github.com/SOLRICKS/comfyui-solricks/stargazers">
     <img src="https://img.shields.io/github/stars/SOLRICKS/comfyui-solricks?style=flat-square&logo=github&color=24292f&label=stars" alt="GitHub stars">
   </a>
 </p>
 
 A collection of ComfyUI nodes for AI video production, post-processing, and performance optimization.
+
+## ComfyUI App
+
+A standalone web interface for local ComfyUI, with workflow discovery, dynamic model and LoRA selection, and batch generation.
+
+![ComfyUI App](comfyui-solricks-app/assets/comfyui-solricks-app.png)
+
+[Download application (ZIP)](https://huggingface.co/SOLRICKS/comfyui-solricks/resolve/main/comfyui-solricks-app/comfyui-solricks-app.zip?download=true) · [Setup](comfyui-solricks-app/)
+
+With ComfyUI running, extract the ZIP and run `npm run dev` from the app folder (Node.js 20+).
+
+---
 
 ## Installation
 
@@ -20,36 +35,13 @@ Search for **SOLRICKS** in ComfyUI Manager, or clone this repository into `Comfy
 
 `Load Diffusion Model → LoRA → GPU Optimizer → Sampler`
 
-GPU inference optimization with automatic model detection, architecture-specific kernel fusion, adaptive kernel dispatch, attention optimization, GEMM autotuning, and memory scheduling.
+Model-aware GPU optimization with adaptive computation, Triton kernels, and VRAM-aware memory management.
 
-- **Multi-Model Fusion** — Architecture-specific Triton kernels for supported MiniMax H3, WAN 2.1/2.2, LTX-Video, HunyuanVideo, NVIDIA Cosmos Predict2, FLUX, Krea 2, Z-Image, Qwen-Image, Ideogram 4.0, Stable Diffusion 3/3.5, SDXL, and SD 1.5 architectures.
-- **Adaptive Kernel Dispatch** — Runtime kernel selection based on workload characteristics and measured performance, including H3 segment-aware dispatch and row-tiled kernels.
-- **Adaptive Residual Reuse** — Sampler-local reuse of transformer computations for supported MiniMax H3 and Lumina architectures.
-- **Adaptive Attention** — Evaluates compatible attention backends while preserving existing attention overrides.
-- **Adaptive GEMM** — Experimental, opt-in shape-specific kernel autotuning for supported FP32, FP16, BF16, INT8, INT4, FP8, MXFP8, and NVFP4 computation paths, including Blackwell-specific acceleration, with numerical validation and native fallback.
-- **Persistent Autotuning** — Reuses measured GEMM, adaptive dense attention, and H3 kernel dispatch plans across sessions, reducing repeated benchmarking overhead through automatic compatibility checks, numerical validation, and native fallback.
-- **Adaptive Memory Scheduler** — Adjusts native prefetch behavior according to available memory and runtime pressure.
-- **Adaptive Sparse Attention** — Experimental, opt-in reduction of attention computation with numerical validation and native fallback.
-- **Dynamic VRAM** — Retains ComfyUI's native memory management and offloading.
-- **Runtime Monitoring & Profiling** — Reports sampling performance, GPU telemetry, and optional kernel-level execution statistics.
-- **Automatic Model Detection** — Displays the detected model architecture directly on the node.
-- **Native Fallback** — Retains native computation when an optimization is unavailable, incompatible, or fails validation.
+**Modes:** Fast (default), Optimize, Monitor.\
+**Performance:** Up to 32.6% lower sampling wall time in MiniMax H3 warm-run testing.\
+**Version:** v0.6.0
 
-Supports NVIDIA CUDA GPUs, with limited functionality on AMD ROCm. Optimization availability and performance depend on GPU architecture, model compatibility, numerical validation, and runtime conditions.
-
-**Performance:** Up to 32.6% lower sampling wall time observed in MiniMax H3 warm-run testing.
-
-### Modes
-
-| Mode | Description |
-| :--- | :--- |
-| **Fast (default)** | Enables adaptive computational reuse on supported architectures. May change generation results. |
-| **Optimize** | Enables supported optimizations without approximate residual reuse. Recommended for quality-sensitive workflows. |
-| **Monitor** | Provides runtime diagnostics and GPU telemetry without enabling GPU Optimizer compute optimizations. |
-
-**Nightly:** GPU Optimizer v0.6.0 introduces expanded multi-model fusion, Adaptive GEMM, persistent autotuning, adaptive kernel dispatch, residual reuse, memory scheduling, experimental sparse attention, and runtime profiling. These features are available through the latest source code. Stable release users remain on v0.5.0.
-
-**Attention quality:** Use **Preserve** (default) to retain the existing attention backend or **Adaptive dense** for automatic numerical validation and performance probing. Explicit attention modes bypass numerical probes. Quantized attention and experimental approximate computation may change generation results.
+Supports NVIDIA CUDA and limited AMD ROCm functionality. Performance and output quality may vary by hardware, workload, and optimization mode.
 
 ---
 
@@ -68,11 +60,11 @@ Use one attention replacement per model. GB10 performance and visual quality ben
 
 ## MiniMax H3 Upscaler
 
-Upscale an H3 video in latent space, then refine it with an H3 LoRA. Connect `model`, `vae`, and `images`. Set `fps` to the source frame rate. The node returns `images` and `audio`.
+Latent-space video upscaling with H3 LoRA refinement, temporal chunking, spatial tiling, and audio support.
 
 <table>
   <thead>
-    <tr><th>Before — 1376×768</th><th>After — MiniMax H3 Upscaler · 1952×1088</th></tr>
+    <tr><th>Before — 1376×768</th><th>After — 1952×1088</th></tr>
   </thead>
   <tbody>
     <tr>
@@ -80,31 +72,31 @@ Upscale an H3 video in latent space, then refine it with an H3 LoRA. Connect `mo
       <td width="50%"><video controls playsinline preload="metadata" width="100%" src="https://github.com/user-attachments/assets/2f3b9e7f-cfec-4792-b04e-f4725c955e39"></video></td>
     </tr>
     <tr>
-      <td align="center"><a href="https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/Minimax_H3_I2V.mp4">Open original video</a></td>
-      <td align="center"><a href="https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/Minimax_H3_I2V_Upscaler.mp4">Open upscaled video</a></td>
+      <td align="center"><a href="https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/Minimax_H3_I2V.mp4">Original video</a></td>
+      <td align="center"><a href="https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/Minimax_H3_I2V_Upscaler.mp4">Upscaled video</a></td>
     </tr>
   </tbody>
 </table>
 
-*Both clips contain 243 frames at 24 FPS. The links open the full-quality MP4 files.*
+*243 frames · 24 FPS*
 
-[Example workflow](workflows/MiniMax_H3_Upscaler.json) · [Hugging Face models and workflows](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler) · [Visual AI Models & Tools](https://huggingface.co/collections/SOLRICKS/visual-ai-models-and-tools)
+[Example workflow](workflows/MiniMax_H3_Upscaler.json) · [Models & Downloads](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler)
 
 <details>
-<summary>Model downloads, setup, and memory settings</summary>
+<summary>Setup and model requirements</summary>
 
-Use a current ComfyUI build with H3 latent upscaling support. The example workflow uses [VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) for MP4 export.
+| Model | Directory |
+|---|---|
+| [INT8 Refiner LoRA](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/h3_upscale_refiner_int8.safetensors?download=true) | `models/loras/` |
+| [FP16 Latent Upscaler](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors?download=true) | `models/latent_upscale_models/` |
 
-| Model | Download | Place in |
-|---|---|---|
-| INT8 refiner LoRA | [h3_upscale_refiner_int8.safetensors](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/h3_upscale_refiner_int8.safetensors?download=true) | `ComfyUI/models/loras/` |
-| FP16 latent upscaler | [minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors](https://huggingface.co/SOLRICKS/MiniMax-H3-Upscaler/resolve/main/minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors?download=true) | `ComfyUI/models/latent_upscale_models/` |
+Requires a current ComfyUI build with H3 latent upscaling support, a compatible H3 FL2VA base model, and video VAE.
 
-Place a compatible H3 FL2VA diffusion model in `models/diffusion_models/` and the H3 video VAE in `models/vae/`. Select the installed filenames in the workflow. Start with the base model so the upscaler can apply its own refiner LoRA. [Example H3 models](https://huggingface.co/Kijai/MiniMax-H3-experimental)
-
-Choose a target at least as large as the input. Use **temporal chunking** for long clips and **spatial tiling** for large frames. Both reduce peak VRAM use. The source and output batches still need system RAM.
-
-Connect `audio` to pass through the soundtrack. Add `audio_vae` for soundtrack conditioning during refinement.
+- Connect `model`, `vae`, and `images`; match `fps` to the source video.
+- Set the target resolution at or above the source resolution.
+- Use temporal chunking and spatial tiling to reduce peak VRAM usage. Video batches still require system RAM.
+- Connect `audio` for passthrough and `audio_vae` for refinement conditioning.
+- The example workflow uses VideoHelperSuite for MP4 export.
 
 </details>
 
@@ -112,36 +104,38 @@ Connect `audio` to pass through the soundtrack. Add `audio_vae` for soundtrack c
 
 ## Video Anti-Aliasing (TAA + DLAA)
 
-Reduce flicker, shimmer, and jagged edges at the original resolution. Start with **Auto**. Choose **Performance** for previews, **Balanced** for general cleanup, or **High Detail** for hair and fine edges.
+Temporal and spatial anti-aliasing to reduce flicker, shimmer, and jagged edges at the original resolution.
+
+**Modes:** Auto (recommended), Performance, Balanced, High Detail.
 
 <p align="center">
-  <strong>TAA + DLAA Comparison — Before / After</strong>
+  <strong>Before / After</strong>
 </p>
 
 https://github.com/user-attachments/assets/9772e56f-6c9f-4dc0-a8c9-03701fb25102
 
 <details>
-<summary>Included models, controls, and video chunks</summary>
+<summary>Models and controls</summary>
 
-The pack includes `DLAANet.safetensors` for edge cleanup and `DLAATexture.safetensors` for optional texture refinement. Keep both files in `nodes/taa_dlaa/`.
+Included models: `DLAANet.safetensors` and `DLAATexture.safetensors` in `nodes/taa_dlaa/`.
 
 | Control | Effect |
 |---|---|
-| `dlaa_intensity` | Sets the overall strength. Set it to 0 to bypass processing. |
-| `texture_intensity` | Adjusts the optional texture pass. Set it to 0 to disable it. |
-| `motion_stability` | Increase it to reduce shimmer in moving areas. |
+| `dlaa_intensity` | Anti-aliasing strength (0 disables processing) |
+| `texture_intensity` | Texture refinement (0 disables refinement) |
+| `motion_stability` | Temporal stability |
 
-For consecutive batches, use **Video Chunks**. Connect `state` to the next batch’s `previous_state` and keep the same settings and resolution. Leave `previous_state` empty for the first batch of each clip.
+For consecutive video chunks, connect `state` to `previous_state` while maintaining the same resolution and settings. Leave `previous_state` empty for the first chunk.
 
 </details>
 
-> The anti-aliasing nodes use independent PyTorch implementations of temporal and spatial anti-aliasing. They operate without NVIDIA’s proprietary DLAA or DLSS SDKs.
+> Independent PyTorch implementation. No NVIDIA proprietary DLAA or DLSS SDK dependencies.
 
 ---
 
 ## TrueHDR
 
-GPU Accelerated Video HDR10 Enhancement Engine.
+GPU-accelerated HDR10 video enhancement.
 
 Adaptive contrast, detail enhancement, temporal stabilization and hybrid memory management.
 
@@ -153,18 +147,25 @@ https://github.com/user-attachments/assets/5852ae0f-64df-43cb-82b7-2277df85f563
 
 ---
 
+## Video Text Tracking
+
+Reference-guided restoration of text, logos, and product labels in AI-generated videos.
+Adaptive surface tracking, print reconstruction, and occlusion protection.
+
+![Video Text Lock — Surface Tracking](assets/video-text-lock-tracking.gif)
+
+---
+
 ## Shot Repair
 
 `VAE Decode → Shot Repair → Video Combine`
 
-Detect and repair facial identity drift in AI-generated videos. Compatible with T2V and I2V workflows across video models.
+Automatic detection and repair of facial identity drift in AI-generated videos.
 
-- **Auto Repair** (default) repairs confirmed 1–4 frame defects using optical flow.
-- **Scan** reports facial identity inconsistencies and passes through the original frames.
+- **Auto Repair** — Optical flow repair of confirmed 1–4 frame defects.
+- **Scan** — Identity analysis without modifying frames.
 
-Existing workflows that use the original five-mode node can still load it as **Shot Repair (Legacy V3)**.
-
-YuNet and SFace models are automatically downloaded and verified on first use. Subsequent runs work offline.
+YuNet and SFace models are downloaded automatically on first use.
 
 ---
 

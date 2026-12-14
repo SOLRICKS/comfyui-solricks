@@ -1,0 +1,9 @@
+studio-data/
+output/
+server/.archive-jobs/
+node_modules/
+.env
+*.log
+*.part
+__pycache__/
+.DS_Store

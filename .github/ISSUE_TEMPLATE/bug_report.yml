@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a reproducible problem with a SOLRICKS node.
+body:
+  - type: markdown
+    attributes:
+      value: Check existing issues before reporting. Remove personal information, credentials and private file paths from any attachments or logs.
+  - type: input
+    id: node
+    attributes:
+      label: Affected node or component
+      placeholder: e.g. GPU Optimizer, Video Text Tracking
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest workflow, relevant node settings, model and input details needed to reproduce the issue. Attach a sanitized workflow JSON if possible.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the versions relevant to the issue. Use N/A or unknown if necessary.
+      placeholder: |
+        SOLRICKS version or commit:
+        ComfyUI version:
+        OS:
+        Python:
+        PyTorch:
+        GPU / VRAM:
+        GPU driver:
+        CUDA / ROCm:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and additional information
+      description: Paste the relevant traceback or attach screenshots and a short sample if useful. Remove sensitive information first.
+    validations:
+      required: false

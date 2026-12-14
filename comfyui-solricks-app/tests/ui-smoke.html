@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>SOLRICKS UI smoke test</title></head>
+<body>
+<h1>UI smoke test</h1>
+<div id="fixture"></div>
+<pre id="result">Running…</pre>
+<script type="module">
+import { patchHTML, setText, setMessage } from '../public/dom.js';
+import { escapeHTML } from '../public/html.js';
+import { language, toggleLanguage, translatePage } from '../public/locale.js';
+
+const fixture = document.querySelector('#fixture');
+const result = document.querySelector('#result');
+const originalLanguage = language;
+const assert = (condition, message) => { if (!condition) throw new Error(message); };
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+try {
+  if (language !== 'en') toggleLanguage();
+  translatePage();
+
+  const form = value => `<label data-render-key="prompt">Prompt<textarea placeholder="Describe the shot or image">${value}</textarea></label>
+    <details data-render-key="details" open><summary>Advanced settings</summary></details>
+    <input data-render-key="media" type="file"><video data-render-key="output" controls></video><span id="status">Waiting in queue</span>`;
+  patchHTML(fixture, form('example'));
+  const input = fixture.querySelector('textarea');
+  const video = fixture.querySelector('video');
+  const file = fixture.querySelector('input[type=file]');
+  const files = new DataTransfer();
+  files.items.add(new File(['media'], 'sample.txt'));
+  file.files = files.files;
+  input.focus();
+  input.setSelectionRange(2, 5);
+  patchHTML(fixture, form('example'));
+  assert(fixture.querySelector('textarea') === input, 'Text area was recreated');
+  assert(document.activeElement === input && input.selectionStart === 2 && input.selectionEnd === 5, 'Focus or selection lost');
+  assert(file === fixture.querySelector('input[type=file]') && file.files.length === 1, 'File selection lost');
+  assert(video === fixture.querySelector('video'), 'Existing media element recreated');
+  assert(fixture.querySelector('details').open, 'Details state lost');
+
+  toggleLanguage();
+  await tick();
+  assert(fixture.querySelector('summary').textContent === 'Gelişmiş ayarlar', 'TR status not translated');
+  assert(input.placeholder === 'Sahneyi veya görseli tarif et', 'TR placeholder not translated');
+  setText(fixture.querySelector('#status'), 'Rendering on your GPU');
+  await tick();
+  assert(fixture.querySelector('#status').textContent === 'GPU üzerinde üretiliyor', 'Dynamic text not translated');
+
+  toggleLanguage();
+  await tick();
+  assert(fixture.querySelector('summary').textContent === 'Advanced settings', 'English text not restored');
+  assert(input.placeholder === 'Describe the shot or image', 'English placeholder not restored');
+  assert(fixture.querySelector('#status').textContent === 'Rendering on your GPU', 'Updated English status not restored');
+  assert(input.value === 'example' && document.activeElement === input, 'Input changed during locale switch');
+  const status = fixture.querySelector('#status');
+  setMessage(status, 'jobs', 3);
+  assert(status.textContent === '3 jobs', 'English message failed');
+  toggleLanguage();
+  assert(status.textContent === '3 iş', 'Explicit message did not translate');
+  setMessage(status, 'jobs', 4);
+  assert(status.textContent === '4 iş', 'Localized message was not updated');
+  setText(status, '12 jobs');
+  assert(status.textContent === '12 jobs', 'Raw text was matched as a dynamic message');
+  setMessage(status, 'queuePosition', 3);
+  assert(status.textContent === 'Sıra 3', 'Queue position did not translate');
+  toggleLanguage();
+  assert(status.textContent === 'Queue position 3', 'Message did not restore to English');
+  toggleLanguage();
+
+  const evil = 'x" onclick="bad"><img src=x>';
+  const cards = ids => ids.map(id => `<article data-render-key="${escapeHTML(id)}" data-id="${escapeHTML(id)}"><video controls></video><span translate="no">Prompt</span></article>`).join('');
+  patchHTML(fixture, cards([evil, 'b']));
+  const first = fixture.firstElementChild;
+  const firstVideo = first.querySelector('video');
+  assert(first.dataset.id === evil && !first.hasAttribute('onclick') && !first.querySelector('img'), 'ID escaping failed');
+  patchHTML(fixture, cards(['b', evil]));
+  assert(fixture.lastElementChild === first && first.querySelector('video') === firstVideo, 'Keyed list recreated a card');
+  assert(first.querySelector('span').textContent === 'Prompt', 'Literal user text changed');
+  result.textContent = 'PASS: node identity, focus, files, details, language, messages and escaped keyed lists.';
+} catch (error) {
+  result.textContent = 'FAIL: ' + error.message;
+  throw error;
+} finally {
+  if (language !== originalLanguage) toggleLanguage();
+}
+</script>
+</body>
+</html>

@@ -14,6 +14,7 @@ import math
 from pathlib import Path
 import re
 import sys
+import types
 import time
 
 import numpy as np
@@ -180,8 +181,13 @@ def _initialize_comfy(args):
         load_extra_path_config(str(path.resolve()))
     # Load this specific node without shadowing ComfyUI's utils namespace
     # with the custom-node package's utils.py.
-    spec = importlib.util.spec_from_file_location("solricks_h3_benchmark_node",
-                    Path(__file__).resolve().parents[2] / "nodes" / "MiniMaxH3Upscaler.py")
+    node_dir = Path(__file__).resolve().parents[2] / "nodes"
+    package = types.ModuleType("solricks_h3_benchmark_node")
+    package.__path__ = [str(node_dir)]
+    sys.modules[package.__name__] = package
+    spec = importlib.util.spec_from_file_location(
+        f"{package.__name__}.MiniMaxH3Upscaler", node_dir / "MiniMaxH3Upscaler.py"
+    )
     h3 = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = h3
     spec.loader.exec_module(h3)

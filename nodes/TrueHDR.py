@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from .runtime_utils import cuda_device
+
 from .truehdr.hdr_engine import (
     VERSION,
     PROFILES,
@@ -63,14 +65,8 @@ _register_video_format()
 
 
 def _device() -> torch.device:
-    if not torch.cuda.is_available():
-        return torch.device("cpu")
-    try:
-        import comfy.model_management as mm
-    except ImportError:
-        return torch.device("cuda", torch.cuda.current_device())
-    device = torch.device(mm.get_torch_device())
-    if device.type != "cuda":
+    device = cuda_device()
+    if device is None:
         return torch.device("cpu")
     return device if device.index is not None else torch.device("cuda", torch.cuda.current_device())
 
