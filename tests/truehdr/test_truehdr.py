@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 import torch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from nodes.TrueHDR import SolricksTrueHDR, NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS, _register_video_format
 from nodes.truehdr.hdr_engine import enhance_frame, enhance_video_frame, stabilize_frame, PROFILES, VERSION
@@ -597,13 +597,20 @@ class TrueHDRTests(unittest.TestCase):
     def test_state_not_shared_between_calls(self) -> None:
         a = torch.rand(32, 48, 3) * .5 + .2
         clip = torch.stack([a, a + .002, a - .002])
-        node = SolricksTrueHDR()
-        one, = node._enhance(clip)
-        node._enhance(1 - clip)
-        two, = node._enhance(clip)
-        self.assertTrue(torch.equal(one, two))
-        self.assertTrue(torch.equal(one[0], enhance_frame(a)))
-        self.assertLessEqual((one[1] - enhance_frame(clip[1])).abs().max().item(), .02201)
+        devices = [torch.device('cpu')]
+        if torch.cuda.is_available():
+            devices.append(torch.device('cuda', torch.cuda.current_device()))
+        for device in devices:
+            with self.subTest(device=str(device)), patch('nodes.TrueHDR._device', return_value=device):
+                node = SolricksTrueHDR()
+                one, = node._enhance(clip)
+                node._enhance(1 - clip)
+                two, = node._enhance(clip)
+                self.assertTrue(torch.equal(one, two))
+                reference = enhance_frame(a.to(device)).to(one.device)
+                self.assertTrue(torch.equal(one[0], reference))
+                reference = enhance_frame(clip[1].to(device)).to(one.device)
+                self.assertLessEqual((one[1] - reference).abs().max().item(), .02201)
 
     def test_temporal_resize_resets(self) -> None:
         _, state = enhance_video_frame(torch.rand(24, 32, 3))
@@ -627,6 +634,7 @@ class TrueHDRTests(unittest.TestCase):
             expected, = SolricksTrueHDR()._enhance(x)
         with patch('nodes.TrueHDR._device', return_value=torch.device('cuda')), \
              patch('nodes.TrueHDR._process', side_effect=simulate), \
+             patch('nodes.TrueHDR.HostTransfer.create', return_value=None), \
              patch('torch.cuda.device', return_value=nullcontext()), \
              patch('torch.cuda.empty_cache'):
             actual, = SolricksTrueHDR()._enhance(x)

@@ -32,7 +32,7 @@ set "RESULT=%ERRORLEVEL%"
 goto finish
 
 :all
-for %%S in (gpu_optimizer minimax_h3 taa_dlaa trainers smoke) do (
+for %%S in (gpu_optimizer minimax_h3 taa_dlaa trainers truehdr video_text video_fx smoke) do (
     call :run_suite "%%S"
     if errorlevel 1 goto failed
 )
@@ -74,6 +74,15 @@ if /i "%GROUP%"=="trainers" (
     set "TEST_PATTERN=test_trainers.py"
     set "TEST_FILE=tests\test_trainers.py"
 )
+if /i "%GROUP%"=="truehdr" (
+    set "TEST_DIR=tests/truehdr"
+    set "TEST_PATTERN=test_*.py"
+    set "TEST_FILE=tests\truehdr\test_truehdr.py"
+    if not exist "tests\truehdr\test_hdr10.py" goto missing_tests
+    if not exist "tests\truehdr\test_hdr_metadata.py" goto missing_tests
+)
+if /i "%GROUP%"=="video_fx" goto video_fx
+if /i "%GROUP%"=="video_text" goto video_text
 if /i "%GROUP%"=="smoke" goto smoke
 if not defined TEST_DIR (
     echo [ERROR] Unknown test suite: %GROUP% 1>&2
@@ -83,6 +92,21 @@ if not exist "%TEST_FILE%" goto missing_tests
 echo.
 echo Running SOLRICKS %GROUP% regression tests...
 "%TEST_PYTHON%" %PYTHON_ARGS% -m unittest discover -s "%TEST_DIR%" -t . -p "%TEST_PATTERN%" -v
+exit /b %ERRORLEVEL%
+
+:video_fx
+if not exist "tests\test_video_cinematic_fx.py" goto missing_tests
+if not exist "tests\test_video_detail_refiner.py" goto missing_tests
+echo.
+echo Running SOLRICKS Video FX regression tests...
+"%TEST_PYTHON%" %PYTHON_ARGS% -m unittest discover -s tests -t . -p "test_video_[cd]*.py" -v
+exit /b %ERRORLEVEL%
+
+:video_text
+if not exist "tests\test_video_text.py" goto missing_tests
+echo.
+echo Running SOLRICKS Video Text Tracking regression tests...
+"%TEST_PYTHON%" %PYTHON_ARGS% -m pytest "tests\test_video_text.py" -q
 exit /b %ERRORLEVEL%
 
 :smoke

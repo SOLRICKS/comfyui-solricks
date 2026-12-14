@@ -18,8 +18,6 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 import gc
-import importlib
-import inspect
 import logging
 import math
 import os
@@ -31,6 +29,19 @@ import numpy as np
 from PIL import Image
 import torch
 import torch.nn.functional as F
+
+if __package__:
+    from .runtime_utils import (
+        compatible_call as _compatible_call,
+        optional_module as _optional_module,
+        is_torch_oom,
+    )
+else:
+    from runtime_utils import (
+        compatible_call as _compatible_call,
+        optional_module as _optional_module,
+        is_torch_oom,
+    )
 
 __version__ = "0.2.7"
 _MODEL_FOLDER = "latent_upscale_models"
@@ -264,7 +275,7 @@ class _RecoveryOOM(RuntimeError):
 
 
 def _out_of_memory(error):
-    if isinstance(error, (torch.cuda.OutOfMemoryError, MemoryError, _RecoveryOOM)):
+    if is_torch_oom(error) or isinstance(error, (MemoryError, _RecoveryOOM)):
         return True
     if not isinstance(error, RuntimeError):
         return False
@@ -649,32 +660,6 @@ def _attention_label(model):
     if marker is not None:
         return f"GB10-Attn (profile={marker.get('profile')}, tau={marker.get('tau')})"
     return "existing attention hooks"
-
-
-def _compatible_call(function, *args, **kwargs):
-    """Check API shape before calling; never swallow TypeError inside a patch."""
-    if not callable(function):
-        return False
-    try:
-        signature = inspect.signature(function)
-    except (TypeError, ValueError):
-        return True  # Signature unavailable; let the call raise.
-    try:
-        signature.bind(*args, **kwargs)
-    except TypeError:
-        return False
-    return True
-
-
-def _optional_module(name):
-    try:
-        return importlib.import_module(name)
-    except ModuleNotFoundError as error:
-        # Only the requested module (or its parent package) may be absent.
-        # Broken dependencies inside an installed module must surface.
-        if error.name and (name == error.name or name.startswith(error.name + ".")):
-            return None
-        raise
 
 
 def _prepare_model(model, filename, strength, attention, runtime=None, lora_cache=None):

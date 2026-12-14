@@ -1,0 +1,76 @@
+name: Regression Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python CPU regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+          ffmpeg -hide_banner -encoders | grep libx265
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt numpy pillow safetensors psutil einops packaging pytest
+          python -m pip check
+      - name: GPU Optimizer
+        run: python -m unittest discover -s tests/gpu_optimizer -t . -p 'test_gpu_optimizer_*.py' -v
+      - name: MiniMax H3
+        run: python -m unittest discover -s tests/minimax_h3 -t . -p 'test_h3*.py' -v
+      - name: Shared runtime and tiling utilities
+        run: python -m unittest tests.test_runtime_utils -v
+      - name: Video TAA + DLAA
+        run: python -m unittest discover -s tests/taa_dlaa -t . -p 'test_video_taadlaa.py' -v
+      - name: Trainers
+        run: python -m unittest discover -s tests -t . -p 'test_trainers.py' -v
+      - name: TrueHDR
+        run: python -m unittest discover -s tests/truehdr -t . -p 'test_*.py' -v
+      - name: Video Text Tracking
+        run: python -m pytest tests/test_video_text.py -q
+      - name: Video Cinematic FX and Video Detail Refiner
+        run: python -m unittest discover -s tests -t . -p "test_video_[cd]*.py" -v
+      - name: Smoke test
+        run: python tests/smoke_test.py
+
+  frontend:
+    name: JavaScript regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: GPU Optimizer frontend
+        run: node --test tests/gpu_optimizer/test_gpu_optimizer_ui.mjs
