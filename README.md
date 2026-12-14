@@ -3,6 +3,9 @@
   <img src="https://img.shields.io/badge/ComfyUI--Manager-Verified-green?style=flat-square&logo=github" alt="ComfyUI Manager Verified">
   <img src="https://img.shields.io/badge/release-Optimization%20Pack%200.2.4-orange?style=flat-square&logo=github" alt="Optimization Pack 0.2.4">
   <img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square&logo=python" alt="Python 3.10+">
+  <a href="https://github.com/SOLRICKS/comfyui-solricks/actions/workflows/regression.yml">
+    <img src="https://github.com/SOLRICKS/comfyui-solricks/actions/workflows/regression.yml/badge.svg?branch=main" alt="Regression Tests">
+  </a>
   <a href="https://github.com/SOLRICKS/comfyui-solricks/stargazers">
     <img src="https://img.shields.io/github/stars/SOLRICKS/comfyui-solricks?style=flat-square&logo=github&color=24292f&label=stars" alt="GitHub stars">
   </a>
@@ -20,36 +23,32 @@ Search for **SOLRICKS** in ComfyUI Manager, or clone this repository into `Comfy
 
 `Load Diffusion Model → LoRA → GPU Optimizer → Sampler`
 
-GPU inference optimization with automatic model detection, architecture-specific kernel fusion, adaptive kernel dispatch, attention optimization, GEMM autotuning, and memory scheduling.
+Model-aware GPU inference optimization with adaptive computation, kernel fusion, and intelligent memory management.
 
-- **Multi-Model Fusion** — Architecture-specific Triton kernels for supported MiniMax H3, WAN 2.1/2.2, LTX-Video, HunyuanVideo, NVIDIA Cosmos Predict2, FLUX, Krea 2, Z-Image, Qwen-Image, Ideogram 4.0, Stable Diffusion 3/3.5, SDXL, and SD 1.5 architectures.
-- **Adaptive Kernel Dispatch** — Runtime kernel selection based on workload characteristics and measured performance, including H3 segment-aware dispatch and row-tiled kernels.
-- **Adaptive Residual Reuse** — Sampler-local reuse of transformer computations for supported MiniMax H3 and Lumina architectures.
-- **Adaptive Attention** — Evaluates compatible attention backends while preserving existing attention overrides.
-- **Adaptive GEMM** — Experimental, opt-in shape-specific kernel autotuning for supported FP32, FP16, BF16, INT8, INT4, FP8, MXFP8, and NVFP4 computation paths, including Blackwell-specific acceleration, with numerical validation and native fallback.
-- **Persistent Autotuning** — Reuses measured GEMM, adaptive dense attention, and H3 kernel dispatch plans across sessions, reducing repeated benchmarking overhead through automatic compatibility checks, numerical validation, and native fallback.
-- **Adaptive Memory Scheduler** — Adjusts native prefetch behavior according to available memory and runtime pressure.
-- **Adaptive Sparse Attention** — Experimental, opt-in reduction of attention computation with numerical validation and native fallback.
-- **Dynamic VRAM** — Retains ComfyUI's native memory management and offloading.
-- **Runtime Monitoring & Profiling** — Reports sampling performance, GPU telemetry, and optional kernel-level execution statistics.
-- **Automatic Model Detection** — Displays the detected model architecture directly on the node.
-- **Native Fallback** — Retains native computation when an optimization is unavailable, incompatible, or fails validation.
+- **Kernel Fusion & Dispatch** — Architecture-specific Triton kernels and adaptive execution.
+- **Adaptive Computation** — Residual reuse, attention optimization, and experimental GEMM autotuning.
+- **Memory Management** — VRAM-aware prefetching and native ComfyUI offloading.
+- **Runtime Optimization** — Persistent autotuning, profiling, automatic model detection, and native fallback.
 
-Supports NVIDIA CUDA GPUs, with limited functionality on AMD ROCm. Optimization availability and performance depend on GPU architecture, model compatibility, numerical validation, and runtime conditions.
+**Supported architectures:** MiniMax H3, WAN 2.1/2.2, LTX-Video, HunyuanVideo, NVIDIA Cosmos Predict2, FLUX, Krea 2, Z-Image, Qwen-Image, Ideogram 4.0, SD3/3.5, SDXL, and SD 1.5.
 
-**Performance:** Up to 32.6% lower sampling wall time observed in MiniMax H3 warm-run testing.
+**Performance:** Up to 32.6% lower sampling wall time in MiniMax H3 warm-run testing.
+
+Supports NVIDIA CUDA, with limited AMD ROCm functionality. Performance varies by hardware and workload.
 
 ### Modes
 
 | Mode | Description |
-| :--- | :--- |
-| **Fast (default)** | Enables adaptive computational reuse on supported architectures. May change generation results. |
-| **Optimize** | Enables supported optimizations without approximate residual reuse. Recommended for quality-sensitive workflows. |
-| **Monitor** | Provides runtime diagnostics and GPU telemetry without enabling GPU Optimizer compute optimizations. |
+| --- | --- |
+| **Fast (default)** | Adaptive computational reuse. May change generation results. |
+| **Optimize** | Optimization without approximate residual reuse. |
+| **Monitor** | Runtime diagnostics and GPU telemetry. |
 
-**Nightly:** GPU Optimizer v0.6.0 introduces expanded multi-model fusion, Adaptive GEMM, persistent autotuning, adaptive kernel dispatch, residual reuse, memory scheduling, experimental sparse attention, and runtime profiling. These features are available through the latest source code. Stable release users remain on v0.5.0.
+**Attention:** Preserve (default) retains the existing backend. Adaptive dense validates numerical accuracy and performance. Explicit modes bypass numerical probes.
 
-**Attention quality:** Use **Preserve** (default) to retain the existing attention backend or **Adaptive dense** for automatic numerical validation and performance probing. Explicit attention modes bypass numerical probes. Quantized attention and experimental approximate computation may change generation results.
+**Nightly:** v0.6.0 · **Stable:** v0.5.0
+
+Quantized and approximate computation may affect generation results.
 
 ---
 

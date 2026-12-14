@@ -32,7 +32,7 @@ set "RESULT=%ERRORLEVEL%"
 goto finish
 
 :all
-for %%S in (gpu_optimizer minimax_h3 taa_dlaa trainers smoke) do (
+for %%S in (gpu_optimizer minimax_h3 taa_dlaa trainers truehdr smoke) do (
     call :run_suite "%%S"
     if errorlevel 1 goto failed
 )
@@ -73,6 +73,13 @@ if /i "%GROUP%"=="trainers" (
     set "TEST_DIR=tests"
     set "TEST_PATTERN=test_trainers.py"
     set "TEST_FILE=tests\test_trainers.py"
+)
+if /i "%GROUP%"=="truehdr" (
+    set "TEST_DIR=tests/truehdr"
+    set "TEST_PATTERN=test_*.py"
+    set "TEST_FILE=tests\truehdr\test_truehdr.py"
+    if not exist "tests\truehdr\test_hdr10.py" goto missing_tests
+    if not exist "tests\truehdr\test_hdr_metadata.py" goto missing_tests
 )
 if /i "%GROUP%"=="smoke" goto smoke
 if not defined TEST_DIR (
