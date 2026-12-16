@@ -1,11 +1,30 @@
+# Python
 __pycache__/
 *.pyc
+*.pyo
 *.pth
-.DS_Store
-venv/
 
+# Virtual environments
+venv/
+.venv/
+
+# Test and development caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Operating system
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local models and training artifacts
 DLAANet.pth
 DLAATexture.pth
 epoch_compare.txt
+
+# Local archives and logs
 node.zip
 logs.txt
